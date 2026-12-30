@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -83,9 +84,228 @@ def populate_skill(staging: Path, name: str) -> None:
     (staging / MARKER_NAME).write_text(json.dumps(marker, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+HOOK_EVENTS = ("SessionStart", "UserPromptSubmit")
+
+
+def resolve_hooks_config_path(args: argparse.Namespace) -> Optional[Path]:
+    cfg_arg = getattr(args, "config_file", None)
+    if cfg_arg:
+        return Path(cfg_arg).expanduser().resolve()
+    project_dir = (
+        Path(args.project_dir).expanduser().resolve()
+        if getattr(args, "project_dir", None)
+        else Path.cwd().resolve()
+    )
+    if args.platform == "zcode":
+        if args.scope == "user":
+            return (Path.home() / ".zcode" / "cli" / "config.json").resolve()
+        return (project_dir / ".zcode" / "config.json").resolve()
+    if args.platform == "claude":
+        if args.scope == "user":
+            return (Path.home() / ".claude" / "settings.json").resolve()
+        return (project_dir / ".claude" / "settings.json").resolve()
+    return None
+
+
+def hooks_sidecar_path() -> Path:
+    home = os.environ.get("DABI_DOU_HOME")
+    base = Path(home).expanduser() if home else Path.home() / ".dabi-dou"
+    return (base / "hooks-install.json").resolve()
+
+
+def _is_dabidou_hook_group(group: Any) -> bool:
+    if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+        return False
+    for h in group["hooks"]:
+        if not isinstance(h, dict):
+            continue
+        if h.get("type") == "process" and isinstance(h.get("args"), list):
+            args = [str(a) for a in h["args"]]
+            if "context" in args and "--hook" in args and any(
+                Path(a).name == "ledger.py"
+                and Path(a).parent.name == "scripts"
+                and Path(a).parent.parent.name in SKILL_SOURCES
+                for a in args
+            ):
+                return True
+        elif h.get("type") == "command" and isinstance(h.get("command"), str):
+            c = h["command"]
+            if "ledger.py" in c and "context" in c and "--hook" in c and "dabi-dou" in c:
+                return True
+    return False
+
+
+def build_hook_group(platform: str, ledger_path: Path, event: str) -> Dict[str, Any]:
+    if platform == "zcode":
+        inner = {
+            "type": "process",
+            "command": sys.executable,
+            "args": [str(ledger_path), "context", "--hook", event],
+            "timeoutMs": 10000,
+        }
+    else:
+        cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(ledger_path))} context --hook {event}"
+        inner = {"type": "command", "command": cmd, "timeout": 10}
+    return {"hooks": [inner]}
+
+
+def _events_container(cfg: Dict[str, Any], platform: str, create: bool = True) -> Optional[Dict[str, Any]]:
+    if platform == "zcode":
+        hooks = cfg.get("hooks")
+        if not isinstance(hooks, dict):
+            if not create:
+                return None
+            hooks = {}
+            cfg["hooks"] = hooks
+        events = hooks.get("events")
+        if not isinstance(events, dict):
+            if not create:
+                return None
+            events = {}
+            hooks["events"] = events
+        return events
+    hooks = cfg.get("hooks")
+    if not isinstance(hooks, dict):
+        if not create:
+            return None
+        hooks = {}
+        cfg["hooks"] = hooks
+    return hooks
+
+
+def apply_hooks_config(
+    args: argparse.Namespace, root: Path, installing: bool
+) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
+    """Add or remove only Dabi Dou hook groups; never touch other tools' hooks."""
+    cfg_path = resolve_hooks_config_path(args)
+    if cfg_path is None:
+        return False, "--with-hooks 钩子自动配置仅支持 zcode 与 claude，其他平台请手动加 hook。", None
+    platform = args.platform
+    sidecar = hooks_sidecar_path()
+
+    cfg: Dict[str, Any] = {}
+    exists = cfg_path.exists()
+    if exists:
+        try:
+            loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if not isinstance(loaded, dict):
+                return False, f"配置文件不是 JSON 对象，拒绝改动：{cfg_path}", None
+            cfg = loaded
+        except (OSError, ValueError) as exc:
+            return False, f"读取配置文件失败，拒绝改动：{cfg_path}（{exc}）", None
+
+    if args.dry_run:
+        return True, None, {"config_path": str(cfg_path), "platform": platform}
+
+    if installing:
+        sidecar_info = {}
+        if sidecar.is_file():
+            try:
+                saved = json.loads(sidecar.read_text(encoding="utf-8"))
+                if (
+                    isinstance(saved, dict)
+                    and saved.get("config_path") == str(cfg_path)
+                    and saved.get("platform") == platform
+                ):
+                    sidecar_info = saved
+            except (OSError, ValueError):
+                pass
+        if not sidecar_info:
+            prev_enabled = None
+            h_existing = cfg.get("hooks")
+            if isinstance(h_existing, dict) and "enabled" in h_existing:
+                prev_enabled = h_existing["enabled"]
+            sidecar_info = {
+                "config_path": str(cfg_path),
+                "platform": platform,
+                "created_config": not exists,
+                "prior_enabled": prev_enabled,
+                "had_enabled_key": isinstance(h_existing, dict) and "enabled" in h_existing,
+            }
+    else:
+        sidecar_info = {}
+        if sidecar.is_file():
+            try:
+                saved = json.loads(sidecar.read_text(encoding="utf-8"))
+                if isinstance(saved, dict) and saved.get("config_path") == str(cfg_path):
+                    sidecar_info = saved
+            except (OSError, ValueError):
+                pass
+
+    ledger_path = (root / "dabi-dou" / "scripts" / "ledger.py").resolve()
+    events = _events_container(cfg, platform, create=installing)
+    if events is not None:
+        for ev in HOOK_EVENTS:
+            lst = events.get(ev)
+            lst = list(lst) if isinstance(lst, list) else []
+            lst = [g for g in lst if not _is_dabidou_hook_group(g)]
+            if installing:
+                lst.append(build_hook_group(platform, ledger_path, ev))
+            if lst:
+                events[ev] = lst
+            else:
+                events.pop(ev, None)
+
+    if platform == "zcode":
+        hooks_obj = cfg.get("hooks")
+        if isinstance(hooks_obj, dict):
+            if installing:
+                hooks_obj["enabled"] = True
+            else:
+                ev_obj = hooks_obj.get("events")
+                no_other_events = not isinstance(ev_obj, dict) or not ev_obj
+                if no_other_events and sidecar_info.get("created_config") and len(cfg) == 1:
+                    cfg_path.unlink(missing_ok=True)
+                    if sidecar.is_file():
+                        sidecar.unlink(missing_ok=True)
+                    return True, None, {"config_path": str(cfg_path), "removed_config": True}
+                if no_other_events and not sidecar_info.get("had_enabled_key", True):
+                    hooks_obj.pop("enabled", None)
+                elif sidecar_info.get("had_enabled_key") and "prior_enabled" in sidecar_info:
+                    hooks_obj["enabled"] = sidecar_info["prior_enabled"]
+                if not hooks_obj:
+                    cfg.pop("hooks", None)
+
+    if not installing:
+        ev_obj = _events_container(cfg, platform, create=False)
+        if ev_obj is not None and not ev_obj:
+            if platform == "zcode" and isinstance(cfg.get("hooks"), dict):
+                cfg["hooks"].pop("events", None)
+                if not cfg["hooks"] and not sidecar_info.get("had_enabled_key"):
+                    cfg.pop("hooks", None)
+            else:
+                cfg.pop("hooks", None)
+
+    if exists or installing:
+        bdir = backup_dir()
+        bdir.mkdir(parents=True, exist_ok=True)
+        if exists:
+            shutil.copy2(cfg_path, bdir / "config-backup.json")
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    if installing:
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        sidecar.write_text(json.dumps(sidecar_info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    elif sidecar.is_file():
+        try:
+            sidecar.unlink()
+        except OSError:
+            pass
+
+    return True, None, {"config_path": str(cfg_path), "platform": platform}
+
+
 def install(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     root = resolve_skills_root(args)
     targets = {name: root / name for name in SKILL_SOURCES}
+
+    if getattr(args, "with_hooks", False) and resolve_hooks_config_path(args) is None:
+        return EXIT_CONFLICT, {
+            "ok": False,
+            "error": "--with-hooks 钩子自动配置仅支持 --platform zcode 或 claude。",
+            "skills_root": str(root),
+        }
 
     conflicts: List[str] = []
     if not args.force:
@@ -112,6 +332,11 @@ def install(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     if args.dry_run:
         for name, target in targets.items():
             result["actions"].append({"action": "install", "skill": name, "path": str(target)})
+        if getattr(args, "with_hooks", False):
+            ok, err, info = apply_hooks_config(args, root, installing=True)
+            if not ok:
+                return EXIT_CONFLICT, {"ok": False, "error": err, "skills_root": str(root)}
+            result["actions"].append({"action": "install-hooks", "path": info["config_path"]})
         return 0, result
 
     root.mkdir(parents=True, exist_ok=True)
@@ -137,7 +362,19 @@ def install(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         if staging_root.exists():
             shutil.rmtree(staging_root, ignore_errors=True)
 
-    result["next_step"] = "重启客户端或开启新会话，让技能列表重新加载。"
+    if getattr(args, "with_hooks", False):
+        ok, err, info = apply_hooks_config(args, root, installing=True)
+        if not ok:
+            result["ok"] = False
+            result["error"] = err
+            return EXIT_CONFLICT, result
+        result["actions"].append({"action": "install-hooks", "path": info["config_path"]})
+
+    result["next_step"] = (
+        "技能已安装并配置自动同步钩子；开启新会话后每个对话自动共享账本状态。"
+        if getattr(args, "with_hooks", False)
+        else "重启客户端或开启新会话，让技能列表重新加载。"
+    )
     return 0, result
 
 
@@ -149,6 +386,10 @@ def uninstall(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         "skills_root": str(root),
         "actions": [],
     }
+    # Always remove hooks pointing to this skills root so uninstall never leaves dangling hooks.
+    ok, err, info = apply_hooks_config(args, root, installing=False)
+    if info is not None:
+        result["actions"].append({"action": "uninstall-hooks", "path": info["config_path"]})
     for name in SKILL_SOURCES:
         target = root / name
         if not target.exists():
@@ -178,6 +419,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--root", default=None, help="直接指定 skills 根目录（优先级最高）")
     parser.add_argument("--force", action="store_true", help="覆盖未受本安装器管理的同名目录（先备份到技能根目录之外）")
     parser.add_argument("--uninstall", action="store_true", help="卸载本安装器管理的技能（未受管理的同名目录默认跳过）")
+    parser.add_argument(
+        "--with-hooks",
+        action="store_true",
+        help="可选：自动配置 SessionStart/UserPromptSubmit 钩子，让每个新对话自动注入共享账本状态（支持 zcode/claude；卸载时自动移除）",
+    )
+    parser.add_argument("--config-file", default=None, help="配合 --with-hooks：自定义宿主配置文件路径（默认按平台/范围自动定位）")
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，不写任何文件")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     return parser

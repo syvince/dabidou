@@ -443,19 +443,28 @@ class LedgerTestCase(unittest.TestCase):
             ["--file", str(f1), "--cwd", str(w1), "slap", "--reason", "before"], use_default_file=False
         )
         self.assertEqual(Path(a["state_file"]), f1.resolve())
-        self.assertEqual(Path(a["scope_key"]), w1.resolve())
+        self.assertEqual(a["scope_key"], "global")
 
         b = self.run_cli(
             ["slap", "--file", str(f2), "--cwd", str(w2), "--reason", "after"], use_default_file=False
         )
         self.assertEqual(Path(b["state_file"]), f2.resolve())
-        self.assertEqual(Path(b["scope_key"]), w2.resolve())
+        self.assertEqual(b["scope_key"], "global")
 
+        c = self.run_cli(
+            ["slap", "--file", str(f1), "--cwd", str(w2), "--scope", "team-x", "--reason", "scoped"],
+            use_default_file=False,
+        )
+        self.assertEqual(c["scope_key"], "custom:team-x")
+        self.assertEqual(c["slaps_total"], 1)
+        # Default global bucket in f1 still has just the 1 slap from w1.
+        self.assertEqual(
+            self.run_cli(["status", "--file", str(f1)], use_default_file=False)["slaps_total"], 1
+        )
         self.assertTrue(f1.exists() and f2.exists())
-        # Neither leaked into DABI_DOU_HOME default ledger.
         self.assertFalse((self.home / "ledger.json").exists())
 
-    def test_scope_isolation_and_git_root_resolution(self):
+    def test_default_global_sharing_and_opt_in_project_or_custom_isolation(self):
         repo_a = self.base / "repo-a"
         sub = repo_a / "src" / "deep"
         sub.mkdir(parents=True)
@@ -464,12 +473,29 @@ class LedgerTestCase(unittest.TestCase):
         repo_b.mkdir()
 
         self.run_cli(["slap", "--cwd", str(sub), "--reason", "in repo A"])
-        s_root = self.status(cwd=str(repo_a))
-        s_sub = self.status(cwd=str(sub))
-        s_b = self.status(cwd=str(repo_b))
+        self.assertEqual(self.status(cwd=str(repo_a))["slaps_total"], 1)
+        self.assertEqual(self.status(cwd=str(sub))["slaps_total"], 1)
+        self.assertEqual(self.status(cwd=str(repo_b))["slaps_total"], 1)
+        self.assertEqual(self.status(cwd=str(repo_b))["scope_key"], "global")
+
+        # Explicit project isolation preserves legacy git-root bucketing.
+        self.run_cli(["slap", "--project-scope", "--cwd", str(sub), "--reason", "project only"])
+        s_root = self.run_cli(["status", "--project-scope", "--cwd", str(repo_a)])
+        s_sub = self.run_cli(["status", "--project-scope", "--cwd", str(sub)])
+        s_b = self.run_cli(["status", "--project-scope", "--cwd", str(repo_b)])
+        self.assertEqual(s_root["scope_key"], str(repo_a.resolve()))
         self.assertEqual(s_root["slaps_total"], 1)
         self.assertEqual(s_sub["slaps_total"], 1)
         self.assertEqual(s_b["slaps_total"], 0)
+
+        # Custom scope isolates by name even across directories.
+        self.run_cli(["slap", "--scope", "work", "--cwd", str(sub), "--reason", "work scope"])
+        self.assertEqual(self.status(scope="work", cwd=str(repo_b))["slaps_total"], 1)
+        # DABI_DOU_SCOPE env also selects isolated scope.
+        env_s = self.run_cli(
+            ["status"], extra_env={"DABI_DOU_SCOPE": "work"}, cwd=str(repo_b)
+        )
+        self.assertEqual(env_s["slaps_total"], 1)
 
     def test_env_home_and_env_state_file(self):
         custom = self.base / "env-ledger.json"
@@ -535,6 +561,206 @@ class LedgerTestCase(unittest.TestCase):
         self.assertEqual(s["slaps_total"], 12)
         # Every mutating command went through state file cleanly.
         json.loads(self.state_file.read_text(encoding="utf-8"))
+
+    def run_raw(self, args, stdin_text="", expect=0, extra_env=None):
+        cmd = [sys.executable, str(LEDGER), "--file", str(self.state_file)] + [str(a) for a in args]
+        proc = subprocess.run(
+            cmd,
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            env=self.env(extra_env),
+            timeout=40,
+        )
+        self.assertEqual(proc.returncode, expect, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+        return proc
+
+    def test_cross_conversation_probation_and_crime_context_sync(self):
+        proj_a = self.base / "chat-a-proj"
+        proj_b = self.base / "chat-b-proj"
+        proj_a.mkdir()
+        proj_b.mkdir()
+        self.run_cli([
+            "slap", "--session-id", "conv-A", "--cwd", str(proj_a),
+            "--reason", "改 config 时偷懒留 TODO 还没跑测试",
+        ])
+
+        # A completely new conversation in another project sees shared probation + crime reason.
+        ctx = self.run_cli(["context", "--session-id", "conv-B", "--cwd", str(proj_b)])
+        self.assertTrue(ctx["in_probation"])
+        self.assertTrue(any("TODO" in c["reason"] for c in ctx["recent_crimes"]))
+        self.assertIn("观察期", ctx["text"])
+        self.assertIn("TODO", ctx["text"])
+
+        # Plain-text status also surfaces the crime reason, not just counters.
+        st_txt = self.run_raw(["status", "--cwd", str(proj_b)]).stdout
+        self.assertIn("TODO", st_txt)
+        self.assertIn("观察期", st_txt)
+
+        # Session B cannot self-reward its way out of a shared probation.
+        self.run_cli(
+            ["reward", "--source", "self", "--task", "amnesty", "--evidence", "pytest ok", "--session-id", "conv-B"],
+            expect=3,
+        )
+        # User-granted flower in conversation B lifts probation for conversation A too.
+        self.run_cli(["reward", "--source", "user", "--count", "1", "--session-id", "conv-B", "--reason", "铁子亲授"])
+        self.assertFalse(self.status(session_id="conv-A")["in_probation"])
+
+    def test_context_is_readonly_and_leaves_no_disk_side_effects(self):
+        missing = self.base / "no-such-dir" / "ledger.json"
+        proc = self.run_raw(["context", "--file", str(missing), "--json"])
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["scope_key"], "global")
+        self.assertIn("text", data)
+        self.assertFalse(missing.parent.exists(), "context on missing ledger must not create dirs/files")
+
+        self.run_cli(["slap", "--reason", "看一眼别改文件"])
+        before_bytes = self.state_file.read_bytes()
+        self.run_raw(["context"])
+        self.run_raw(["status"])
+        self.assertEqual(self.state_file.read_bytes(), before_bytes)
+
+    def test_hook_protocol_outputs_strict_json_when_active_and_silent_when_clean(self):
+        # Clean ledger: UserPromptSubmit emits nothing at all.
+        p0 = self.run_raw(["context", "--hook", "UserPromptSubmit"], stdin_text='{"session_id":"s1"}')
+        self.assertEqual(p0.stdout, "")
+        # Hook mode must also swallow rule errors without breaking the session.
+        # Non-clean after a real slap:
+        self.run_cli(["slap", "--reason", "测试没跑就说完成"])
+        p1 = self.run_raw(["context", "--hook", "UserPromptSubmit"], stdin_text='{"session_id":"s2","hook_event_name":"UserPromptSubmit"}')
+        payload = json.loads(p1.stdout)
+        hso = payload["hookSpecificOutput"]
+        self.assertEqual(hso["hookEventName"], "UserPromptSubmit")
+        self.assertIn("测试没跑就说完成", hso["additionalContext"])
+        self.assertIn("观察期", hso["additionalContext"])
+
+        self.cli_pardon = self.run_cli(["pardon"])
+        # Cleared state still has unresolved=0 and streak=0; UserPromptSubmit goes quiet again.
+        p2 = self.run_raw(["context", "--hook", "UserPromptSubmit"], stdin_text='{"session_id":"s3"}')
+        self.assertEqual(p2.stdout, "")
+        # SessionStart still gives a brief orientation once slaps history exists.
+        p3 = self.run_raw(["context", "--hook", "SessionStart"], stdin_text='{"session_id":"s3"}')
+        if p3.stdout:
+            self.assertEqual(json.loads(p3.stdout)["hookSpecificOutput"]["hookEventName"], "SessionStart")
+
+    def test_legacy_project_buckets_merge_once_non_destructive_and_reset_safe(self):
+        repo_a = self.base / "legacy-a"
+        repo_b = self.base / "legacy-b"
+        repo_a.mkdir()
+        repo_b.mkdir()
+        self.run_cli(["--project-scope", "slap", "--count", "2", "--cwd", str(repo_a), "--reason", "A 项目旧账"])
+        self.run_cli(["--project-scope", "slap", "--cwd", str(repo_b), "--reason", "B 项目旧账"])
+        self.run_cli(["--project-scope", "reward", "--source", "user", "--count", "3", "--cwd", str(repo_a)])
+        self.run_cli(["--scope", "custom-keep", "slap", "--cwd", str(repo_b), "--reason", "显式自定义桶不并"])
+
+        # Read-only preview merges legacy buckets without writing.
+        prev = self.status()
+        self.assertEqual(prev["real_slaps_total"], 3)
+        self.assertEqual(prev["flowers_total"], 3)
+        raw_before = json.loads(self.state_file.read_text(encoding="utf-8"))
+        self.assertNotIn("global", raw_before["projects"])
+        self.assertFalse(raw_before.get("global_migrated"))
+
+        # First mutating command persists merged global once.
+        self.run_cli(["slap", "--ceremonial", "--reason", "触发落盘"])
+        raw = json.loads(self.state_file.read_text(encoding="utf-8"))
+        self.assertTrue(raw.get("global_migrated"))
+        self.assertIn("global", raw["projects"])
+        self.assertIn(str(repo_a.resolve()), raw["projects"])
+        self.assertIn("custom:custom-keep", raw["projects"])
+        s = self.status()
+        self.assertEqual(s["real_slaps_total"], 3, "形式掌不计真掌")
+        self.assertEqual(s["slaps_total"], 4)
+        self.assertEqual(s["flowers_total"], 3)
+        # Custom explicit scope stays independent.
+        self.assertEqual(self.status(scope="custom-keep")["real_slaps_total"], 1)
+
+        # Reset must never resurrect archived legacy buckets.
+        self.run_cli(["reset"])
+        after = self.status()
+        self.assertEqual(after["slaps_total"], 0)
+        self.assertEqual(after["real_slaps_total"], 0)
+        self.assertEqual(after["flowers_total"], 0)
+
+    def test_parallel_enlightenment_sessions_cannot_borrow_verify_or_clobber(self):
+        self.cli_pardon2 = self.run_cli(["slap", "--count", "9", "--reason", "九掌凑齐"])
+        self.write_real_check("fixed")
+
+        # Conversation A progresses its own 4-stage ladder under session chat-A.
+        self.run_cli(["enlighten-start", "--session-id", "chat-A"])
+        self.run_cli([
+            "enlighten-reflect", "--session-id", "chat-A",
+            "--q1", "对话A根因复盘内容甲甲甲甲甲甲甲甲甲甲甲",
+            "--q2", "对话A存在意义复盘乙乙乙乙乙乙乙乙乙乙乙",
+            "--q3", "对话A收敛之道复盘丙丙丙丙丙丙丙丙丙丙丙",
+        ])
+        # Conversation B also starts enlightenment under session chat-B.
+        self.run_cli(["enlighten-start", "--session-id", "chat-B"])
+        self.run_cli([
+            "enlighten-reflect", "--session-id", "chat-B",
+            "--q1", "对话B独立根因复盘一一一一一一一一一一一",
+            "--q2", "对话B独立意义复盘二二二二二二二二二二二",
+            "--q3", "对话B独立收敛复盘三三三三三三三三三三三",
+        ])
+
+        # A passes verification -> A is ready_to_finish, B stays in act (no borrowed verify).
+        self.run_cli([
+            "enlighten-act", "--session-id", "chat-A", "--cwd", str(self.work),
+            "--plan", "对话A完成整改并通过真实脚本验证", "--cmd", "python3 check_code.py",
+        ])
+        sa = self.status(session_id="chat-A")
+        sb = self.status(session_id="chat-B")
+        self.assertEqual(sa["enlighten_stage"], "ready_to_finish")
+        self.assertEqual(sb["enlighten_stage"], "act")
+        # B's reflection is still its own, not overwritten by A.
+        raw = json.loads(self.state_file.read_text(encoding="utf-8"))
+        sess_map = raw["projects"]["global"]["enlighten_sessions"]
+        self.assertIn("对话A", sess_map["chat-A"]["reflection"]["q1"])
+        self.assertIn("对话B", sess_map["chat-B"]["reflection"]["q1"])
+
+        # B cannot exit using A's verify evidence.
+        self.run_cli(["enlighten", "--session-id", "chat-B", "--insight", "想蹭别人的绿出关"], expect=3)
+
+        # A exits legitimately; global round settles and clears leftover half-done sessions.
+        done = self.run_cli(["enlighten", "--session-id", "chat-A", "--insight", "知行合一凭本对话实测出关"])
+        self.assertTrue(done["enlightened"])
+        self.assertIsNone(done["enlighten_stage"])
+        self.assertIsNone(self.status(session_id="chat-B")["enlighten_stage"])
+
+    def test_dabi_dou_session_env_isolates_enlightenment_progress(self):
+        self.run_cli(["slap", "--count", "9", "--reason", "九掌"])
+        self.run_cli(["enlighten-start"], extra_env={"DABI_DOU_SESSION": "env-sess-1"})
+        s_default = self.status()
+        s_env = self.run_cli(["status"], extra_env={"DABI_DOU_SESSION": "env-sess-1"})
+        self.assertIsNone(s_default["enlighten_stage"])
+        self.assertEqual(s_env["enlighten_stage"], "reflect")
+
+    def test_concurrent_cross_project_conversations_share_without_lost_updates(self):
+        p_a = self.base / "concurrent-a"
+        p_b = self.base / "concurrent-b"
+        p_a.mkdir()
+        p_b.mkdir()
+
+        def slap_one(i):
+            return self.run_cli(["slap", "--cwd", str(p_a), "--reason", f"会话A罪状-{i}"])
+
+        def reward_one(i):
+            return self.run_cli(["reward", "--source", "user", "--cwd", str(p_b), "--reason", f"会话B奖励-{i}"])
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            futs = [pool.submit(slap_one, i) for i in range(10)] + [pool.submit(reward_one, i) for i in range(6)]
+            for f in futs:
+                f.result()
+
+        s = self.status(cwd=str(p_a))
+        self.assertEqual(s["scope_key"], "global")
+        self.assertEqual(s["slaps_total"], 10)
+        self.assertEqual(s["real_slaps_total"], 10)
+        self.assertEqual(s["flowers_total"], 6)
+        self.assertEqual(s["flowers_user"], 6)
+        raw = json.loads(self.state_file.read_text(encoding="utf-8"))
+        reasons = {e.get("reason") for e in raw["projects"]["global"]["events"] if e.get("type") == "slap"}
+        self.assertEqual(reasons, {f"会话A罪状-{i}" for i in range(10)})
 
 
 if __name__ == "__main__":

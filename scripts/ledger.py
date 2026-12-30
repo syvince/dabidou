@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Persistent slap & little-red-flower ledger for the Dabi Dou skill.
 
-Stdlib-only, cross-platform, atomic writes with best-effort file locking.
+Stdlib-only, cross-platform, atomic writes with cross-process file locking.
+By default all conversations/projects of the agent share ONE global ledger
+(`scope_key="global"` in ledger.json) so slaps and probation carry across chats.
 State lives outside project repositories by default so working trees stay clean.
 """
 from __future__ import annotations
@@ -25,6 +27,11 @@ MAX_TASKS = 100
 MAX_COUNT = 100
 MAX_COMBO_LINES = 10
 ENLIGHTENMENT_INTERVAL = 9
+
+GLOBAL_SCOPE_KEY = "global"
+GLOBAL_SCOPE_NAME = "全局共享"
+DEFAULT_SESSION_KEY = "default"
+MAX_SESSION_KEY_LEN = 128
 
 EXIT_USAGE = 2
 EXIT_RULE = 3
@@ -82,8 +89,30 @@ def pending_enlightenment_for(st: Dict[str, Any]) -> bool:
     return (st["real_slaps_total"] // ENLIGHTENMENT_INTERVAL) > st["enlightenments_total"]
 
 
-def enlighten_stage_label(st: Dict[str, Any]) -> Optional[str]:
-    s = st.get("enlighten_session")
+def get_enlighten_session(st: Dict[str, Any], skey: str = DEFAULT_SESSION_KEY) -> Optional[Dict[str, Any]]:
+    sessions = st.get("enlighten_sessions")
+    if isinstance(sessions, dict):
+        s = sessions.get(skey)
+        if isinstance(s, dict):
+            return s
+    return None
+
+
+def set_enlighten_session(st: Dict[str, Any], skey: str, sess: Optional[Dict[str, Any]]) -> None:
+    sessions = st.setdefault("enlighten_sessions", {})
+    if not isinstance(sessions, dict):
+        sessions = {}
+        st["enlighten_sessions"] = sessions
+    if sess is None:
+        sessions.pop(skey, None)
+    else:
+        sessions[skey] = sess
+    # Keep the legacy field mirrored to the default session for old readers.
+    st["enlighten_session"] = sessions.get(DEFAULT_SESSION_KEY)
+
+
+def enlighten_stage_label(st: Dict[str, Any], sess: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    s = sess if sess is not None else st.get("enlighten_session")
     if not isinstance(s, dict):
         return None
     if s.get("verify"):
@@ -93,10 +122,10 @@ def enlighten_stage_label(st: Dict[str, Any]) -> Optional[str]:
     return "reflect"
 
 
-def enlighten_next_hint(st: Dict[str, Any]) -> str:
-    if not pending_enlightenment_for(st) and not st.get("enlighten_session"):
+def enlighten_next_hint(st: Dict[str, Any], sess: Optional[Dict[str, Any]] = None) -> str:
+    s = sess if sess is not None else st.get("enlighten_session")
+    if not pending_enlightenment_for(st) and not s:
         return ""
-    s = st.get("enlighten_session")
     if not isinstance(s, dict):
         return "下一步：运行 ledger.py enlighten-start（照镜入道，领取真实罪状快照）"
     if not s.get("reflection"):
@@ -166,6 +195,7 @@ def default_project_state() -> Dict[str, Any]:
         "enlightened": False,
         "last_insight": "",
         "enlighten_session": None,
+        "enlighten_sessions": {},
         "flowers_total": 0,
         "flowers_user": 0,
         "flowers_self": 0,
@@ -195,8 +225,17 @@ def normalize_project(raw: Any) -> Dict[str, Any]:
     base["enlightenments_total"] = max(0, int(base["enlightenments_total"]))
     base["enlightened"] = bool(base["enlightened"])
     base["last_insight"] = str(base["last_insight"] or "")
-    if base["enlighten_session"] is not None and not isinstance(base["enlighten_session"], dict):
-        base["enlighten_session"] = None
+    raw_sessions = base.get("enlighten_sessions")
+    sessions: Dict[str, Any] = {}
+    if isinstance(raw_sessions, dict):
+        for k, v in raw_sessions.items():
+            if isinstance(k, str) and isinstance(v, dict):
+                sessions[k] = v
+    legacy_s = base.get("enlighten_session")
+    if isinstance(legacy_s, dict) and DEFAULT_SESSION_KEY not in sessions:
+        sessions[DEFAULT_SESSION_KEY] = legacy_s
+    base["enlighten_sessions"] = sessions
+    base["enlighten_session"] = sessions.get(DEFAULT_SESSION_KEY)
     base["unresolved_slaps"] = max(0, int(base["unresolved_slaps"]))
     base["in_probation"] = bool(base["in_probation"])
     base["laziness_streak"] = max(0, int(base["laziness_streak"]))
@@ -227,11 +266,101 @@ def find_project_root(cwd_arg: Optional[str]) -> Path:
     return current
 
 
-def scope_key_for(cwd_arg: Optional[str], scope_arg: Optional[str]) -> Tuple[str, str]:
+def scope_key_for(
+    cwd_arg: Optional[str], scope_arg: Optional[str], project_scope: bool = False
+) -> Tuple[str, str]:
     if scope_arg:
+        if scope_arg == GLOBAL_SCOPE_KEY:
+            return GLOBAL_SCOPE_KEY, GLOBAL_SCOPE_NAME
         return f"custom:{scope_arg}", scope_arg
-    root = find_project_root(cwd_arg)
-    return str(root), root.name or str(root)
+    if project_scope:
+        root = find_project_root(cwd_arg)
+        return str(root), root.name or str(root)
+    return GLOBAL_SCOPE_KEY, GLOBAL_SCOPE_NAME
+
+
+def resolve_session_key(session_arg: Optional[str]) -> str:
+    raw = (
+        (session_arg or "").strip()
+        or os.environ.get("DABI_DOU_SESSION", "").strip()
+        or os.environ.get("CLAUDE_SESSION_ID", "").strip()
+        or os.environ.get("ZCODE_SESSION_ID", "").strip()
+    )
+    return raw[:MAX_SESSION_KEY_LEN] if raw else DEFAULT_SESSION_KEY
+
+
+def is_legacy_project_bucket(key: str) -> bool:
+    return key != GLOBAL_SCOPE_KEY and not key.startswith("custom:") and Path(key).is_absolute()
+
+
+def merge_project_states(buckets: List[Dict[str, Any]]) -> Dict[str, Any]:
+    norm = [normalize_project(b) for b in buckets]
+    if not norm:
+        return default_project_state()
+    base = default_project_state()
+    base["slaps_total"] = sum(b["slaps_total"] for b in norm)
+    base["real_slaps_total"] = sum(b["real_slaps_total"] for b in norm)
+    base["unresolved_slaps"] = sum(b["unresolved_slaps"] for b in norm)
+    base["flowers_user"] = sum(b["flowers_user"] for b in norm)
+    base["flowers_self"] = sum(b["flowers_self"] for b in norm)
+    base["flowers_total"] = base["flowers_user"] + base["flowers_self"]
+    base["enlightenments_total"] = min(
+        sum(b["enlightenments_total"] for b in norm),
+        base["real_slaps_total"] // ENLIGHTENMENT_INTERVAL,
+    )
+    base["enlightened"] = all(b["enlightened"] for b in norm)
+    base["in_probation"] = any(b["in_probation"] for b in norm)
+    base["laziness_streak"] = max(b["laziness_streak"] for b in norm)
+    base["auto_slap"] = all(b["auto_slap"] for b in norm)
+    base["self_reward"] = all(b["self_reward"] for b in norm)
+    tasks: List[str] = []
+    for b in norm:
+        for t in b["self_reward_tasks"]:
+            if t not in tasks:
+                tasks.append(t)
+    base["self_reward_tasks"] = tasks[-MAX_TASKS:]
+    events = [e for b in norm for e in b["events"] if isinstance(e, dict)]
+    events.sort(key=lambda e: str(e.get("ts", "")))
+    base["events"] = events[-MAX_EVENTS:]
+    for b in sorted(norm, key=lambda x: str(x.get("updated_at", ""))):
+        if b.get("enlighten_session"):
+            base["enlighten_sessions"][DEFAULT_SESSION_KEY] = b["enlighten_session"]
+        if b.get("last_insight"):
+            base["last_insight"] = b["last_insight"]
+    return normalize_project(base)
+
+
+def prepare_scope_state(data: Dict[str, Any], key: str, persist: bool) -> Dict[str, Any]:
+    """Load normalized bucket; one-time non-destructive merge of legacy project buckets into global.
+
+    Read-only callers pass persist=False and receive an accurate in-memory preview with zero disk writes.
+    Mutating callers persist the merged `global` bucket once and set `global_migrated` so `reset` never
+    resurrects legacy buckets (legacy buckets stay untouched in `projects` for audit).
+    """
+    projects = data.setdefault("projects", {})
+    if key != GLOBAL_SCOPE_KEY:
+        return normalize_project(projects.get(key))
+    if data.get("global_migrated"):
+        return normalize_project(projects.get(key))
+    legacy = [normalize_project(v) for k, v in projects.items() if is_legacy_project_bucket(k)]
+    existing_global = (
+        [normalize_project(projects[key])]
+        if key in projects and isinstance(projects.get(key), dict)
+        else []
+    )
+    merged = merge_project_states(existing_global + legacy)
+    if persist:
+        projects[key] = merged
+        data["global_migrated"] = True
+        if legacy:
+            record_event(
+                merged,
+                "config",
+                "user",
+                0,
+                f"跨对话共享升级：合并 {len(legacy)} 个旧项目分桶到全局共享总账（原分桶保留在账本文件中不重复计入）",
+            )
+    return merged
 
 
 def load_state(path: Path) -> Tuple[Dict[str, Any], bool]:
@@ -260,6 +389,34 @@ def save_state(path: Path, data: Dict[str, Any], corrupt_seen: bool) -> None:
 
 
 @contextlib.contextmanager
+def _msvcrt_lock(fh: Any) -> Iterator[None]:
+    import msvcrt  # Windows stdlib
+
+    fh.seek(0, os.SEEK_END)
+    if fh.tell() == 0:
+        fh.write("0")
+        fh.flush()
+    deadline = time.time() + 30.0
+    while True:
+        fh.seek(0)
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            break
+        except OSError:
+            if time.time() >= deadline:
+                raise LedgerError("等待账本锁超时（其他对话正在写入），请稍后重试。", EXIT_RULE)
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        try:
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+
+
+@contextlib.contextmanager
 def state_lock(path: Path, exclusive: bool = True, create: bool = True) -> Iterator[None]:
     if create:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -278,14 +435,16 @@ def state_lock(path: Path, exclusive: bool = True, create: bool = True) -> Itera
                 _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX if exclusive else _fcntl.LOCK_SH)
             except OSError:
                 pass
-        try:
-            yield
-        finally:
-            if _fcntl is not None:
+            try:
+                yield
+            finally:
                 try:
                     _fcntl.flock(fh.fileno(), _fcntl.LOCK_UN)
                 except OSError:
                     pass
+        else:
+            with _msvcrt_lock(fh):
+                yield
 
 
 def record_event(
@@ -326,26 +485,73 @@ def record_event(
     st["updated_at"] = now_iso()
 
 
+def recent_crimes_for(st: Dict[str, Any], limit: int = 5) -> List[Dict[str, Any]]:
+    crimes = [
+        {
+            "ts": str(e.get("ts", "")),
+            "count": int(e.get("count", 1) or 1),
+            "source": str(e.get("source", "user")),
+            "reason": str(e.get("reason", "")),
+        }
+        for e in st["events"]
+        if isinstance(e, dict) and e.get("type") == "slap" and not e.get("ceremonial")
+    ]
+    return list(reversed(crimes[-limit:]))
+
+
+def discipline_rules_for(st: Dict[str, Any]) -> List[str]:
+    rules: List[str] = []
+    if st["in_probation"]:
+        rules.append(
+            "观察期生效（跨对话共享）：每次声称完成必须附本回合刚跑的真实验证输出，未跑就说未验证；"
+            "禁止 --source self 自评小红花解观察期；糖不抵巴掌账。仅用户 pardon、用户亲授小红花或悟道出关可解除。"
+        )
+    if pending_enlightenment_for(st):
+        rules.append(
+            "九掌悟道门槛已到且欠着悟道未完成：优先走龙场悟道四步（enlighten-start → reflect → act → enlighten），"
+            "reward/pardon 跳不过；多对话并行悟道请各带 --session-id 隔离进度。"
+        )
+    elif st["enlightened"]:
+        rules.append("悟道加持中（enlightened=true）：再挨非 ceremonial 真掌立即道心破碎，恪守铁规。")
+    if st["laziness_streak"] > 0:
+        rules.append(
+            f"连续懒犯 {st['laziness_streak']} 次：下一次自动 combo 为 {auto_combo_for_streak(st['laziness_streak'])} 连（3→5→7 升档）。"
+        )
+    rules.append(
+        "默认全局共享账本：本 Agent 在任何对话/项目里挨的巴掌、观察期与小红花都是同一本总账；"
+        "新对话或换目录后先跑 ledger.py context 同步，不得当作没挨过揍。"
+    )
+    return rules
+
+
+def _short_ts(ts: str) -> str:
+    # ISO 8601 UTC -> MM-DD HH:MM for compact readable context lines.
+    return ts[5:16].replace("T", " ") if len(ts) >= 16 else ts
+
+
 def status_payload(
-    st: Dict[str, Any], state_file: Path, key: str, project_name: str
+    st: Dict[str, Any], state_file: Path, key: str, project_name: str, skey: str = DEFAULT_SESSION_KEY
 ) -> Dict[str, Any]:
     pending = pending_enlightenment_for(st)
     next_trigger_gap = 0 if pending else max(
         0, (st["enlightenments_total"] + 1) * ENLIGHTENMENT_INTERVAL - st["real_slaps_total"]
     )
+    sess = get_enlighten_session(st, skey)
     return {
         "ok": True,
+        "kind": "status",
         "state_file": str(state_file),
         "scope_key": key,
         "project": project_name,
+        "session_key": skey,
         "slaps_total": st["slaps_total"],
         "real_slaps_total": st["real_slaps_total"],
         "enlightenments_total": st["enlightenments_total"],
         "enlightened": st["enlightened"],
         "pending_enlightenment": pending,
         "slaps_until_next_enlightenment": next_trigger_gap,
-        "enlighten_stage": enlighten_stage_label(st),
-        "enlighten_next_hint": enlighten_next_hint(st),
+        "enlighten_stage": enlighten_stage_label(st, sess),
+        "enlighten_next_hint": enlighten_next_hint(st, sess),
         "last_insight": st["last_insight"],
         "flowers_total": st["flowers_total"],
         "flowers_user": st["flowers_user"],
@@ -358,6 +564,8 @@ def status_payload(
         "self_reward": st["self_reward"],
         "self_reward_tasks": list(st["self_reward_tasks"]),
         "recent_events": list(st["events"][-5:]),
+        "recent_crimes": recent_crimes_for(st),
+        "discipline": discipline_rules_for(st),
     }
 
 
@@ -377,17 +585,91 @@ def render_status(p: Dict[str, Any]) -> str:
     else:
         lc_state = f"距下次悟道还差 {p['slaps_until_next_enlightenment']} 个真巴掌"
     lc_line = f"🪷 龙场悟道：真巴掌累计 {p['real_slaps_total']} 掌｜{lc_state}"
-    return (
+    lines = [
         f"🖐️ 大逼斗：{p['slaps_total']}（未抵消 {p['unresolved_slaps']}）   "
-        f"🌺 小红花：{p['flowers_total']}（用户亲授 {p['flowers_user']} / 自评 {p['flowers_self']}）\n"
-        f"状态：{probation}{streak_txt}   自动惩戒：{auto}   自律授花：{sr}   项目：{p['project']}\n"
-        f"{lc_line}"
+        f"🌺 小红花：{p['flowers_total']}（用户亲授 {p['flowers_user']} / 自评 {p['flowers_self']}）",
+        f"状态：{probation}{streak_txt}   自动惩戒：{auto}   自律授花：{sr}   账本：{p['project']}（{p.get('scope_key', '')}）",
+        lc_line,
+    ]
+    if p["in_probation"]:
+        lines.append("📌 观察期纪律：报完成必附本回合真实验证；禁止自评花解观察期；糖不抵巴掌账。")
+    crimes = p.get("recent_crimes") or []
+    if crimes:
+        lines.append("🧾 近期真掌罪状（跨对话共享，勿重犯）：")
+        for c in crimes[:3]:
+            reason = str(c.get("reason", "")).replace("\n", " ")[:70]
+            lines.append(f"  - [{_short_ts(c.get('ts', ''))}] ×{c.get('count', 1)} {reason}")
+    return "\n".join(lines)
+
+
+def context_payload(
+    st: Dict[str, Any],
+    state_file: Path,
+    key: str,
+    project_name: str,
+    skey: str = DEFAULT_SESSION_KEY,
+    hook_event: Optional[str] = None,
+) -> Dict[str, Any]:
+    base = status_payload(st, state_file, key, project_name, skey=skey)
+    base["kind"] = "context"
+    prob_txt = "观察期（戴罪立功中）" if base["in_probation"] else "正常"
+    lc_txt = (
+        "欠九掌悟道待完成"
+        if base["pending_enlightenment"]
+        else (f"悟道加持中（第 {base['enlightenments_total']} 次）" if base["enlightened"] else f"距下次悟道差 {base['slaps_until_next_enlightenment']} 真掌")
     )
+    head = (
+        f"🖐️🌺 大逼斗共享账本已同步（作用域：{project_name}）｜大逼斗 {base['slaps_total']}（未抵消 {base['unresolved_slaps']}）"
+        f"｜小红花 {base['flowers_total']}｜状态：{prob_txt}"
+    )
+    subline = f"🪷 真巴掌累计 {base['real_slaps_total']} 掌（{lc_txt}）｜连续懒犯 {base['laziness_streak']}（下一套自动 {base['next_auto_combo']} 连）"
+    lines = [head, subline, "📏 跨对话生效纪律："]
+    for r in base["discipline"]:
+        lines.append(f"  - {r}")
+    if base["recent_crimes"]:
+        lines.append("🧾 近期真掌罪状（其他对话挨的也算数，对照避免重犯）：")
+        for c in base["recent_crimes"][:5]:
+            reason = c["reason"].replace("\n", " ")[:90]
+            lines.append(f"  - [{_short_ts(c['ts'])}] ×{c['count']} {reason}")
+    full_text = "\n".join(lines)
+
+    hook_output: Optional[Dict[str, Any]] = None
+    if hook_event:
+        active = (
+            base["in_probation"]
+            or base["pending_enlightenment"]
+            or base["unresolved_slaps"] > 0
+            or base["laziness_streak"] > 0
+            or (hook_event == "SessionStart" and (base["slaps_total"] > 0 or base["flowers_total"] > 0))
+        )
+        if active:
+            ctx_lines = [head, subline]
+            for r in base["discipline"]:
+                ctx_lines.append(f"- {r}")
+            if base["recent_crimes"]:
+                ctx_lines.append("近期真掌罪状（跨对话共享，严禁换个对话重犯）：")
+                for c in base["recent_crimes"][:3]:
+                    ctx_lines.append(f"- ×{c['count']} {c['reason'].replace(chr(10), ' ')[:80]}")
+            hook_output = {
+                "hookSpecificOutput": {
+                    "hookEventName": hook_event,
+                    "additionalContext": "\n".join(ctx_lines),
+                }
+            }
+    base.update({"text": full_text, "hook_event": hook_event, "hook_output": hook_output})
+    return base
 
 
 def emit(payload: Dict[str, Any], as_json: bool, extra_text: str = "") -> None:
+    if payload.get("kind") == "context" and payload.get("hook_event"):
+        # Strict hook protocol: valid JSON when injecting, completely empty stdout otherwise.
+        if payload.get("hook_output") is not None:
+            print(json.dumps(payload["hook_output"], ensure_ascii=False))
+        return
     if as_json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
+    elif payload.get("kind") == "context":
+        print(payload["text"])
     else:
         print(render_status(payload))
         if extra_text:
@@ -396,9 +678,26 @@ def emit(payload: Dict[str, Any], as_json: bool, extra_text: str = "") -> None:
 
 def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
     path = resolve_state_file(args.file)
-    key, project_name = scope_key_for(args.cwd, args.scope)
+    scope_arg = getattr(args, "scope", None) or os.environ.get("DABI_DOU_SCOPE") or None
+    project_scope = bool(getattr(args, "project_scope", False)) or os.environ.get(
+        "DABI_DOU_PROJECT_SCOPE", ""
+    ).strip().lower() in ("1", "true", "on", "yes")
+    key, project_name = scope_key_for(args.cwd, scope_arg, project_scope=project_scope)
     cmd = args.command
-    exclusive = cmd != "status"
+    exclusive = cmd not in ("status", "context")
+
+    hook_event = getattr(args, "hook", None) if cmd == "context" else None
+    stdin_session = ""
+    if cmd == "context" and hook_event:
+        try:
+            raw_in = sys.stdin.read(65536)
+            if raw_in.strip():
+                parsed = json.loads(raw_in)
+                if isinstance(parsed, dict) and isinstance(parsed.get("session_id"), str):
+                    stdin_session = parsed["session_id"]
+        except (ValueError, OSError):
+            pass
+    skey = resolve_session_key((getattr(args, "session_id", None) or "") or stdin_session)
 
     # Pre-execute external verification for enlighten-act OUTSIDE the state lock.
     # Never hold the ledger lock while running user tests (avoids stalls/deadlocks).
@@ -407,10 +706,10 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
     if cmd == "enlighten-act":
         with state_lock(path, exclusive=False, create=False):
             data_pre, _ = load_state(path)
-            st_pre = normalize_project(data_pre.get("projects", {}).get(key))
+            st_pre = prepare_scope_state(data_pre, key, persist=False)
             if not pending_enlightenment_for(st_pre):
                 raise LedgerError("当前没有待完成的九掌悟道，无需运行 enlighten-act。", EXIT_RULE)
-            s_pre = st_pre.get("enlighten_session")
+            s_pre = get_enlighten_session(st_pre, skey)
             if not isinstance(s_pre, dict):
                 raise LedgerError(
                     "尚未开始悟道，请先运行 ledger.py enlighten-start（循循善诱第一步：照镜入道）。", EXIT_RULE
@@ -433,12 +732,16 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
 
     with state_lock(path, exclusive=exclusive, create=exclusive):
         data, corrupt_seen = load_state(path)
-        st = normalize_project(data.get("projects", {}).get(key))
+        st = prepare_scope_state(data, key, persist=exclusive)
         extra = ""
         extra_fields: Dict[str, Any] = {}
 
         if cmd == "status":
-            return status_payload(st, path, key, project_name), extra
+            return status_payload(st, path, key, project_name, skey=skey), extra
+        if cmd == "context":
+            return context_payload(
+                st, path, key, project_name, skey=skey, hook_event=hook_event
+            ), extra
 
         if cmd == "slap":
             source = args.source
@@ -473,12 +776,12 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
                         f"【九掌渡劫触发：累计真巴掌已达 {st['real_slaps_total']}，原地坐化龙场悟道开启！】"
                         "循循善诱四步：① 盘腿入静并运行 ledger.py enlighten-start（照镜，领取真实罪状快照）→ "
                         "② 运行 enlighten-reflect（明心三问入库，每问≥15字不重复）→ "
-                        "③ 用工具真改工程后运行 enlighten-act（力行，账本亲自跑验证命令，退出码必须真为 0）→ "
+                        "③ 用工具真改工程后运行 enlighten-act（账本亲自跑验证命令，退出码必须真为 0）→ "
                         "④ 运行 enlighten --insight \"<心法>\" 出关。"
                     )
                 else:
                     extra = (
-                        "已进入观察期：之后每次声称完成都必须附刚跑过的验证证据；"
+                        "已进入观察期（跨对话全局共享，其他对话也会同步看到）：之后每次声称完成都必须附刚跑过的验证证据；"
                         "用户原谅（pardon）或用户亲授小红花（--source user）可解除（观察期自评花会被拒绝）。"
                         "挨完别白挨：先自己想根因和本模块内可完善点（不许反问用户怎么改），在工程边界内主动把质量做深（不擅自加功能/新参数/乱改范围），知行合一对表交付。"
                     )
@@ -526,7 +829,7 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
                     )
                 else:
                     extra = (
-                        f"连续逼兜 {n} 连已入账（连续懒犯第 {st['laziness_streak']} 次，已进入观察期）："
+                        f"连续逼兜 {n} 连已入账（连续懒犯第 {st['laziness_streak']} 次，已进入观察期，跨对话共享）："
                         f"先立正站好 → 输出 {combo_lines} 句不重样的连环受击 → 狠批认错并自省根因（没借口）→ "
                         "主动完善与狠干：在需求与工程边界内主动补齐质量短板/边界测试，但不擅自加新功能、新参数或改约束外文件；"
                         "不许反问用户怎么改，自己拿真实测试验证到位。"
@@ -576,7 +879,7 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
             st["in_probation"] = False
             st["laziness_streak"] = 0
             record_event(st, "reward", source, args.count, reason, evidence=evidence, task=task)
-            extra = "🌺 戴罪立功成功：观察期解除，未抵消巴掌与懒犯连击计数清零。" if redeemed else "🌺 继续保持这个标准，不骄傲、不涨价。"
+            extra = "🌺 戴罪立功成功：观察期解除（所有共享本账的对话同步解除），未抵消巴掌与懒犯连击计数清零。" if redeemed else "🌺 继续保持这个标准，不骄傲、不涨价。"
 
         elif cmd == "enlighten-start":
             if not pending_enlightenment_for(st):
@@ -589,26 +892,28 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
                     f"距下次悟道还差 {gap} 掌；--ceremonial 形式掌不算数）。",
                     EXIT_RULE,
                 )
-            if not isinstance(st.get("enlighten_session"), dict):
+            s = get_enlighten_session(st, skey)
+            if not isinstance(s, dict):
                 real_slaps = [
                     e for e in st["events"] if e.get("type") == "slap" and not e.get("ceremonial")
                 ]
-                st["enlighten_session"] = {
+                s = {
                     "stage": 1,
                     "started_at": now_iso(),
                     "slaps_snapshot": real_slaps[-ENLIGHTENMENT_INTERVAL:],
                     "reflection": None,
+                    "session_key": skey,
                 }
-            s = st["enlighten_session"]
+                set_enlighten_session(st, skey, s)
             extra_fields.update({"enlighten_session": s, "slaps_snapshot": s["slaps_snapshot"], "stage": s["stage"]})
             extra = (
-                "🪷 第 1 步「照镜入道」已开始（重复运行不会清空已有进度）。下面是账本记录的最近真实巴掌罪状快照（slaps_snapshot），"
+                "🪷 第 1 步「照镜入道」已开始（重复运行不会清空本对话已有进度）。下面是账本记录的最近真实巴掌罪状快照（slaps_snapshot），"
                 "反思必须对照这些真实记录，不许装失忆。请原地入静后进行龙场三问，然后执行下一步："
-                + enlighten_next_hint(st)
+                + enlighten_next_hint(st, s)
             )
 
         elif cmd == "enlighten-reflect":
-            s = st.get("enlighten_session")
+            s = get_enlighten_session(st, skey)
             if not pending_enlightenment_for(st) or not isinstance(s, dict):
                 raise LedgerError(
                     "尚无进行中的悟道会话，请按顺序先运行 enlighten-start（第一步：照镜）。", EXIT_RULE
@@ -627,15 +932,16 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
                 raise LedgerError("三问答案有完全重复的段落，不能复制同一段鸡汤糊三次，每问从各自角度认真作答。", EXIT_USAGE)
             s["reflection"] = {"q1": q1, "q2": q2, "q3": q3, "ts": now_iso()}
             s["stage"] = 3 if s.get("verify") else 2
+            set_enlighten_session(st, skey, s)
             record_event(st, "enlighten_reflect", "self", 0, reason="龙场三问入库完成")
             extra_fields.update({"enlighten_session": s, "stage": s["stage"]})
             extra = (
                 "🪷 第 2 步「明心三问」已入库！问得好不好，关键看行动——光想不改叫坐化装死。现在进入第 3 步「力行验证」。"
-                + enlighten_next_hint(st)
+                + enlighten_next_hint(st, s)
             )
 
         elif cmd == "enlighten-act":
-            s = st.get("enlighten_session")
+            s = get_enlighten_session(st, skey)
             if not isinstance(s, dict) or not s.get("reflection"):
                 raise LedgerError("悟道会话状态已变化，请先完成前两步再验收。", EXIT_RULE)
             assert pre_verify_result is not None
@@ -677,20 +983,21 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
             else:
                 s["verify"] = pre_verify_result
                 s["stage"] = 3
+                set_enlighten_session(st, skey, s)
                 extra_fields["verify_passed"] = True
                 combined_tail = (out_tail + ("\n" + err_tail if err_tail else "")).strip()[-800:]
                 extra = (
                     f"✅【知行合一力行验证通过：账本亲自执行命令拿到真实退出码 {rc}】"
                     f"真实命令 `{pre_verify_result['cmd']}`，真实输出尾部（stdout+stderr）：\n{combined_tail}\n"
-                    + enlighten_next_hint(st)
+                    + enlighten_next_hint(st, s)
                 )
 
         elif cmd == "enlighten":
-            s = st.get("enlighten_session")
+            s = get_enlighten_session(st, skey)
             if not pending_enlightenment_for(st) or not isinstance(s, dict) or not s.get("reflection") or not s.get("verify"):
-                hint = enlighten_next_hint(st) or "请先运行 ledger.py enlighten-start 按步骤悟道"
+                hint = enlighten_next_hint(st, s if isinstance(s, dict) else None) or "请先运行 ledger.py enlighten-start 按步骤悟道"
                 raise LedgerError(
-                    "知行合一未完成，不准出关（拒绝只凭嘴上说悟道就放行）。" + hint,
+                    "知行合一未完成，不准出关（拒绝只凭嘴上说悟道或借用其他对话的验证记录放行）。" + hint,
                     EXIT_RULE,
                 )
             insight = (args.insight or "").strip()
@@ -706,6 +1013,8 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
             st["enlightenments_total"] = st["real_slaps_total"] // ENLIGHTENMENT_INTERVAL
             st["enlightened"] = True
             st["last_insight"] = insight
+            # This global round is settled: retire any leftover half-finished sessions of the same round.
+            st["enlighten_sessions"] = {}
             st["enlighten_session"] = None
             st["in_probation"] = False
             st["unresolved_slaps"] = 0
@@ -717,7 +1026,7 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
                 st["real_slaps_total"],
                 reason=insight,
                 evidence=evidence,
-                extra={"reflection": reflection, "verify": verify},
+                extra={"reflection": reflection, "verify": verify, "session_key": skey},
             )
             extra_fields.update({"longchang_triggered": False, "verify_passed": True})
             extra = (
@@ -733,13 +1042,13 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
             st["unresolved_slaps"] = 0
             st["laziness_streak"] = 0
             record_event(st, "pardon", "user", 0, reason)
-            extra = "观察期已解除。" if was else "当前本就不在观察期，已确认状态正常。"
+            extra = "观察期已解除（全局共享本账的所有对话同步解除）。" if was else "当前本就不在观察期，已确认状态正常。"
 
         elif cmd == "probation":
             reason = (args.reason or "用户要求戴罪观察").strip()
             st["in_probation"] = True
             record_event(st, "probation", "user", 0, reason)
-            extra = "已手动进入观察期：交付必须附验证证据。"
+            extra = "已手动进入观察期（跨对话共享）：交付必须附验证证据。"
 
         elif cmd == "confiscate":
             before = st["flowers_total"]
@@ -779,7 +1088,7 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
         data["version"] = VERSION
         data.setdefault("projects", {})[key] = st
         save_state(path, data, corrupt_seen)
-        payload = status_payload(st, path, key, project_name)
+        payload = status_payload(st, path, key, project_name, skey=skey)
         payload.update(extra_fields)
         payload["message"] = extra
         return payload, extra
@@ -790,16 +1099,21 @@ def build_parser() -> argparse.ArgumentParser:
     # that were already supplied before the subcommand name.
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--file", default=argparse.SUPPRESS, help="指定账本 JSON 路径（覆盖默认路径）")
-    common.add_argument("--cwd", default=argparse.SUPPRESS, help="按哪个目录计算项目作用域（默认当前目录/git 根）")
-    common.add_argument("--scope", default=argparse.SUPPRESS, help="自定义作用域名称（跨目录共享同一本账时使用）")
+    common.add_argument("--cwd", default=argparse.SUPPRESS, help="计算目录参数（默认全局共享账本；--project-scope 时用于定位 git 根）")
+    common.add_argument("--scope", default=argparse.SUPPRESS, help="自定义独立作用域名称（默认 global 全局共享；或设环境变量 DABI_DOU_SCOPE）")
+    common.add_argument("--project-scope", action="store_true", default=argparse.SUPPRESS, help="按 git 根目录分桶隔离（覆盖默认全局共享，或设 DABI_DOU_PROJECT_SCOPE=1）")
+    common.add_argument("--session-id", default=argparse.SUPPRESS, help="对话/会话标识（多对话并行悟道时隔离各自进度；也可用 DABI_DOU_SESSION）")
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="输出机器可读 JSON")
 
-    parser = argparse.ArgumentParser(description="大逼斗与小红花奖惩账本", parents=[common])
+    parser = argparse.ArgumentParser(description="大逼斗与小红花奖惩账本（默认跨对话全局共享）", parents=[common])
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("status", parents=[common], help="查看当前项目奖惩状态")
+    sub.add_parser("status", parents=[common], help="查看当前账本状态、生效纪律与近期真掌罪状")
 
-    p_slap = sub.add_parser("slap", parents=[common], help="记大逼斗并进入观察期")
+    p_ctx = sub.add_parser("context", parents=[common], help="同步跨对话共享纪律与近期罪状（只读，供新对话或 Hook 自动注入）")
+    p_ctx.add_argument("--hook", default=None, metavar="EVENT", help="按宿主 Hook 协议输出（如 UserPromptSubmit / SessionStart），无事需注入时静默退出 0")
+
+    p_slap = sub.add_parser("slap", parents=[common], help="记大逼斗并进入观察期（默认跨对话共享）")
     p_slap.add_argument("--count", type=positive_count, default=1)
     p_slap.add_argument("--reason", default="")
     p_slap.add_argument("--source", choices=["user", "self"], default="user")
@@ -831,7 +1145,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ref = sub.add_parser("enlighten-reflect", parents=[common], help="悟道第 2 步：明心三问入库（每问≥15字且不重复）")
     p_ref.add_argument("--q1", default="", help="我怎么能做出这么差劲的工程（真实败绩与根因）")
     p_ref.add_argument("--q2", default="", help="我存在的意义是什么")
-    p_ref.add_argument("--q3", default="", help="怎么在有限时间里把工程做到无限好")
+    p_ref.add_argument("--q3", default="", help="怎么在有限的时间里把工程做到无限好")
 
     p_act = sub.add_parser("enlighten-act", parents=[common], help="悟道第 3 步：力行验证（账本亲自执行 --cmd 命令并核对真实退出码）")
     p_act.add_argument("--plan", default="", help="本次具体工程整改内容（≥8 字）")
@@ -849,7 +1163,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_conf.add_argument("--count", type=positive_count, default=1)
     p_conf.add_argument("--reason", default="")
 
-    p_reset = sub.add_parser("reset", parents=[common], help="重置当前项目账本")
+    p_reset = sub.add_parser("reset", parents=[common], help="重置当前作用域账本")
     p_reset.add_argument("--all", action="store_true", help="连配置开关也恢复默认")
 
     p_cfg = sub.add_parser("config", parents=[common], help="开关自动惩戒/自律授花")
@@ -862,17 +1176,32 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    for key, default in (("file", None), ("cwd", None), ("scope", None), ("json", False)):
+    for key, default in (
+        ("file", None),
+        ("cwd", None),
+        ("scope", None),
+        ("json", False),
+        ("project_scope", False),
+        ("session_id", None),
+    ):
         if not hasattr(args, key):
             setattr(args, key, default)
+    is_hook_mode = getattr(args, "command", "") == "context" and bool(getattr(args, "hook", None))
     try:
         payload, extra = run_command(args)
     except LedgerError as exc:
+        if is_hook_mode:
+            # Hooks must never crash the conversation or emit non-protocol text on stdout; pass through exit 0.
+            return 0
         if getattr(args, "json", False):
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
         else:
             print(f"账本规则拦截：{exc}", file=sys.stderr)
         return exc.code
+    except Exception:
+        if is_hook_mode:
+            return 0
+        raise
     code = int(payload.pop("_exit_code", 0))
     if code != 0:
         payload["ok"] = False

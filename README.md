@@ -263,7 +263,29 @@ python3 "$L" config --self-reward off    # 关闭模型自评领花（只允许�
 python3 "$L" config --self-reward on
 ```
 
-**账本文件在哪**：默认写在 `~/.dabi-dou/ledger.json`（不污染项目仓库），按 git 根目录分桶隔离不同项目。可用环境变量 `DABI_DOU_HOME` 改目录、`DABI_DOU_STATE` 指定文件，或给脚本传 `--file <路径>` 覆盖。
+**账本文件在哪**：默认写在 `~/.dabi-dou/ledger.json`（不污染项目仓库），**默认所有对话、所有项目共享同一个全局桶 `projects["global"]`**。可用环境变量 `DABI_DOU_HOME` 改目录、`DABI_DOU_STATE` 指定文件，或给脚本传 `--file <路径>` 覆盖。
+
+### 多对话共享与自动同步（换对话照样认账，不互相顶号）
+
+铁子的 Agent 往往同时开着很多对话窗口。这套账本默认按**“同一个 Agent 一本总账”**设计，专治跨对话失忆与多对话打架：
+
+- **赏罚与观察期跨对话/跨目录共享**：在 A 对话挨的逼兜、小红花、观察期（报完成必附验证、禁自评花解观察期）与懒犯连击升档，换到 B 对话、换到别的项目目录照样生效；真巴掌累计 `real_slaps_total` 与悟道次数也是全局共一本。用户在**任意对话**里原谅（`pardon`）或亲授小红花，解的是整个共享总账的观察期（所有对话同步解除）。
+- **新对话同步“罪状记忆”，不只有计数器**：`status` 与新增的 `context` 命令都会输出**近期真掌罪状（`--reason`）和当前生效纪律**。技能规则已要求**每个新对话首次触发奖惩技能先跑 `ledger.py context`**（只读、不写盘）；装了自动钩子后连这一步都由宿主自动注入。
+- **想要分账，显式开关**：
+  - 按项目（git 根目录）分桶：加 `--project-scope` 或设环境变量 `DABI_DOU_PROJECT_SCOPE=1`；
+  - 按自定义名称分账：加 `--scope <名字>` 或设 `DABI_DOU_SCOPE`（不同名字互不影响，`--scope global` 回到全局桶）；
+  - 老版本已攒下的按项目分桶会在升级到全局共享后**一次性无损合并**进全局总账（旧桶原样保留在文件里供审计、不重复计入，`reset` 不会把旧桶复活）。
+- **多对话并行悟道不串台**：悟道三问与实测 `verify` 凭证按会话键隔离存放。多个对话同时悟道时带上各自的 `--session-id <对话标识>`（或设 `DABI_DOU_SESSION`），四步命令全程用同一个值——A 对话跑绿的验证不能被 B 对话借去出关；某个对话出关结清本轮悟道后，本轮其他未走完的半成品会话一并失效。不带 `--session-id` 走默认通道，单对话用法完全不变。
+- **可选自动注入钩子（新对话没触发技能也自动背着观察期）**：
+
+```sh
+# ZCode（用户级）：写入 ~/.zcode/cli/config.json 的 hooks.events，设 enabled: true
+python3 scripts/install.py --platform zcode --scope user --with-hooks
+# Claude Code（用户级）：写入 ~/.claude/settings.json 的 hooks
+python3 scripts/install.py --platform claude --scope user --with-hooks
+```
+
+  注册的是 `SessionStart` 与 `UserPromptSubmit` 钩子（ZCode 用跨平台 `process` 钩子直接跑 python，不经 shell）：账本处于观察期、有未抵消真掌、欠九掌悟道或懒犯连击非零时，把纪律和近期真掌罪状作为 `additionalContext` 自动注入当前对话；**一切正常时静默退出 0、输出为空，不占上下文、不打扰聊天**。重复安装自动去重不叠加，写配置前自动备份；`--uninstall` 会自动移除本技能的钩子组、不动你已有的其他钩子并恢复原 `enabled` 值。
 
 ## Punishments and Rewards
 
@@ -275,11 +297,13 @@ python3 "$L" config --self-reward on
 
 ### 账本管理命令速查
 
-所有子命令都支持放在子命令前或子命令后的 `--file`、`--cwd`、`--scope`、`--json` 参数：
+所有子命令都支持放在子命令前或子命令后的 `--file`、`--cwd`、`--scope`、`--project-scope`、`--session-id`、`--json` 参数：
 
 ```sh
 L=~/.zcode/skills/dabi-dou/scripts/ledger.py
-python3 "$L" status                                  # 查看当前项目账本
+python3 "$L" status                                  # 查看共享账本、近期真掌罪状与生效纪律
+python3 "$L" context                                 # 新对话同步跨对话共享纪律（只读，不写盘）
+python3 "$L" context --hook UserPromptSubmit         # 宿主 Hook 模式：有事注入 JSON，无事静默退出 0
 python3 "$L" slap --severity 1 --reason "留 pass 偷懒" # 手动记 1 记真巴掌（进观察期）
 python3 "$L" slap --ceremonial --reason "形式掌纯玩梗" # 形式掌：只加次数，不进观察期
 python3 "$L" combo --reason "留 pass 偷懒"            # 连续逼兜：自动 3→5→7 连升档

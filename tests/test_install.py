@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -155,6 +156,89 @@ class InstallTestCase(unittest.TestCase):
         self.assertEqual(set(found), set(SKILLS))
         for name in SKILLS:
             self.assertEqual(Path(found[name]["directory"]).resolve(), (root / name).resolve())
+
+    def test_with_hooks_zcode_idempotent_preserves_user_hooks_and_restores_on_uninstall(self):
+        cfg_path = self.base / "zcfg" / "config.json"
+        cfg_path.parent.mkdir(parents=True)
+        original = {
+            "mcp": {"servers": {}},
+            "hooks": {
+                "enabled": False,
+                "events": {
+                    "PreToolUse": [
+                        {"matcher": "Bash", "hooks": [{"type": "process", "command": "node", "args": ["other.js"]}]}
+                    ]
+                },
+            },
+        }
+        cfg_path.write_text(json.dumps(original, indent=2), encoding="utf-8")
+
+        args = ["--root", str(self.skills_root), "--platform", "zcode", "--with-hooks", "--config-file", str(cfg_path)]
+        self.run_install(args)
+        self.run_install(args)  # reinstall must not duplicate our hooks
+
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(cfg["mcp"], {"servers": {}})
+        self.assertTrue(cfg["hooks"]["enabled"])
+        self.assertEqual(len(cfg["hooks"]["events"]["PreToolUse"]), 1)
+        self.assertEqual(len(cfg["hooks"]["events"]["PreToolUse"][0]["hooks"]), 1)
+        self.assertEqual(cfg["hooks"]["events"]["PreToolUse"][0]["hooks"][0]["args"], ["other.js"])
+
+        env = dict(os.environ, DABI_DOU_HOME=str(self.base / "hook-run-home"))
+        for ev in ("SessionStart", "UserPromptSubmit"):
+            groups = [g for g in cfg["hooks"]["events"][ev] if any("ledger.py" in str(a) for a in g["hooks"][0].get("args", []))]
+            self.assertEqual(len(groups), 1, f"{ev} must contain exactly one dabidou hook group")
+            inner = groups[0]["hooks"][0]
+            self.assertEqual(inner["type"], "process")
+            self.assertTrue(Path(inner["args"][0]).is_file())
+            proc = subprocess.run(
+                [inner["command"], *inner["args"]],
+                input='{"session_id":"hook-test"}',
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout, "", "clean ledger should inject nothing")
+
+        self.run_install(["--root", str(self.skills_root), "--platform", "zcode", "--config-file", str(cfg_path), "--uninstall"])
+        after = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(after["mcp"], {"servers": {}})
+        self.assertFalse(after["hooks"]["enabled"], "prior enabled=False must be restored")
+        self.assertNotIn("UserPromptSubmit", after["hooks"]["events"])
+        self.assertNotIn("SessionStart", after["hooks"]["events"])
+        self.assertEqual(len(after["hooks"]["events"]["PreToolUse"]), 1)
+        self.assertFalse((self.skills_root / "dabi-dou").exists())
+
+    def test_created_config_removed_on_uninstall_and_default_install_never_touches_config(self):
+        cfg_path = self.base / "fresh" / "config.json"
+        self.run_install(["--root", str(self.skills_root), "--platform", "zcode", "--config-file", str(cfg_path)])
+        self.assertFalse(cfg_path.exists(), "install without --with-hooks must not create host config")
+
+        self.run_install(["--root", str(self.skills_root), "--platform", "zcode", "--with-hooks", "--config-file", str(cfg_path)])
+        self.assertTrue(cfg_path.exists())
+        self.run_install(["--root", str(self.skills_root), "--platform", "zcode", "--config-file", str(cfg_path), "--uninstall"])
+        self.assertFalse(cfg_path.exists(), "config created solely for our hooks should be removed on uninstall")
+
+    def test_with_hooks_claude_schema_and_unsupported_platform_rejected(self):
+        cfg_path = self.base / "claude-settings.json"
+        self.run_install(["--root", str(self.skills_root), "--platform", "claude", "--with-hooks", "--config-file", str(cfg_path)])
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertIn("UserPromptSubmit", cfg["hooks"])
+        self.assertNotIn("events", cfg["hooks"])
+        inner = cfg["hooks"]["UserPromptSubmit"][0]["hooks"][0]
+        self.assertEqual(inner["type"], "command")
+        self.assertIn("ledger.py", inner["command"])
+        self.run_install(["--root", str(self.skills_root), "--platform", "claude", "--config-file", str(cfg_path), "--uninstall"])
+        after = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertNotIn("hooks", after)
+
+        self.run_install(
+            ["--root", str(self.skills_root), "--platform", "opencode", "--with-hooks"],
+            expect=2,
+        )
+        self.assertFalse((self.skills_root / "dabi-dou").exists(), "unsupported --with-hooks must fail before touching skills")
 
 
 if __name__ == "__main__":
