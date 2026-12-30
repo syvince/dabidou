@@ -51,7 +51,7 @@ description: 大逼斗与小红花奖惩系统（快准狠、懵逼不伤脑、�
 | 普通骂/下令惩戒：“大逼斗”“给一巴掌”“太不像话了”“又糊弄” | 执行 **大逼斗 + 喂糖**（`slap` + 糖） |
 | 用户夸/下令奖励：“小红花”“干得漂亮”“真棒”“奖励你”“这次靠谱” | 执行 **小红花**（优先 `Skill(skill="little-red-flower")`；不可用按下方「小红花速查」） |
 | 用户没下命令，模型自查到 C1–C4 或刚偷懒想自律 | 先 `ledger.py status` 看 `auto_slap`；为 `true` 则自领 `combo`/`slap --source self` 并喂糖，为 `false` 则跳过挨打直接改正 |
-| “看账本 / 几朵小红花 / 挨了几巴掌 / status” | 直接 `ledger.py status` 简洁展示（自带近期真掌罪状与观察期铁律；同步跨对话状态用 `ledger.py context`） |
+| “看账本 / 几朵小红花 / 挨了几巴掌 / status” | 直接 `ledger.py status` 简洁展示（自带近期真掌罪状与观察期铁律；查看当前会话账本用 `ledger.py context`） |
 | “解除观察期 / 饶了你 / 算了” | **仅限用户明确要求时**跑 `ledger.py pardon`（解当前账本观察期并清零懒犯连击；模型严禁自调解罚） |
 | “关观察期” | `ledger.py probation --reason "<原因>"` |
 | “没收小红花” | `ledger.py confiscate --count <N>`（默认 1，优先扣自评花） |

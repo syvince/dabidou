@@ -779,6 +779,20 @@ class LedgerTestCase(unittest.TestCase):
         )
         self.assertEqual(p_diff.stdout, "", "另一个无辜会话绝不能收到本会话的观察期/罪状")
 
+    def test_default_session_output_text_never_claims_cross_chat_sharing(self):
+        r = self.run_cli(["slap", "--session-id", "sess-msg", "--reason", "默认会话观察文案"])
+        self.assertNotIn("跨对话", r["message"])
+        self.assertNotIn("全局共享", r["message"])
+        self.assertNotIn("其他对话", r["message"])
+        c = self.run_cli(["context", "--session-id", "sess-msg"])
+        self.assertNotIn("跨对话", c["text"])
+        self.assertNotIn("全局共享", c["text"])
+        self.assertNotIn("其他对话挨的也算数", c["text"])
+        self.assertIn("当前账本", c["text"])
+        p = subprocess.run([sys.executable, str(LEDGER), "--help"], capture_output=True, text=True, timeout=20)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("默认按会话隔离", p.stdout)
+        self.assertNotIn("跨对话全局共享", p.stdout)
 
 if __name__ == "__main__":
     unittest.main()

@@ -578,11 +578,11 @@ def context_payload(
         f"｜小红花 {base['flowers_total']}｜状态：{prob_txt}"
     )
     subline = f"🪷 真巴掌累计 {base['real_slaps_total']} 掌（{lc_txt}）｜连续懒犯 {base['laziness_streak']}（下一套自动 {base['next_auto_combo']} 连）"
-    lines = [head, subline, "📏 跨对话生效纪律："]
+    lines = [head, subline, "📏 当前账本生效纪律："]
     for r in base["discipline"]:
         lines.append(f"  - {r}")
     if base["recent_crimes"]:
-        lines.append("🧾 近期真掌罪状（其他对话挨的也算数，对照避免重犯）：")
+        lines.append("🧾 本账本近期真掌罪状（对照避免重犯）：")
         for c in base["recent_crimes"][:5]:
             reason = c["reason"].replace("\n", " ")[:90]
             lines.append(f"  - [{_short_ts(c['ts'])}] ×{c['count']} {reason}")
@@ -736,7 +736,7 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
                     )
                 else:
                     extra = (
-                        "已进入观察期（跨对话全局共享，其他对话也会同步看到）：之后每次声称完成都必须附刚跑过的验证证据；"
+                        "已进入当前账本观察期（仅当前会话账本，不影响其他会话）：之后每次声称完成都必须附刚跑过的验证证据；"
                         "用户原谅（pardon）或用户亲授小红花（--source user）可解除（观察期自评花会被拒绝）。"
                         "挨完别白挨：先自己想根因和本模块内可完善点（不许反问用户怎么改），在工程边界内主动把质量做深（不擅自加功能/新参数/乱改范围），知行合一对表交付。"
                     )
@@ -1060,7 +1060,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--session-id", default=argparse.SUPPRESS, help="会话标识（默认按它分账本桶；也可用 --session-id 或环境变量 ZCODE_SESSION_ID / DABI_DOU_SESSION）")
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="输出机器可读 JSON")
 
-    parser = argparse.ArgumentParser(description="大逼斗与小红花奖惩账本（默认跨对话全局共享）", parents=[common])
+    parser = argparse.ArgumentParser(description="大逼斗与小红花奖惩账本（默认按会话隔离，一个会话一本账）", parents=[common])
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("status", parents=[common], help="查看当前账本状态、生效纪律与近期真掌罪状")
