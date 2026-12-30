@@ -326,6 +326,33 @@ class LedgerTestCase(unittest.TestCase):
         self.assertEqual(u["flowers_total"], 6)
         self.assertEqual(u["flowers_user"], 5)
 
+    def test_no_self_reward_during_probation_but_user_reward_or_pardon_works(self):
+        # Enter probation via real slap
+        self.run_cli(["slap", "--reason", "偷懒挨巴掌进观察期"])
+        blocked = self.run_cli(
+            ["reward", "--source", "self", "--task", "fix-after-slap", "--evidence", "pytest 5 passed"],
+            expect=3,
+        )
+        self.assertFalse(blocked["ok"])
+        s = self.status()
+        self.assertEqual(s["flowers_total"], 0)
+        self.assertTrue(s["in_probation"])
+
+        # User-given flower DOES lift probation
+        u = self.run_cli(["reward", "--source", "user", "--reason", "用户亲眼看到改好赏一朵"])
+        self.assertEqual(u["flowers_user"], 1)
+        self.assertFalse(u["in_probation"])
+
+        # Pardon lifts probation too; after that self-reward is allowed for non-probation merit
+        self.run_cli(["slap", "--reason", "再犯进观察期"])
+        self.run_cli(["pardon"])
+        ok = self.run_cli(
+            ["reward", "--source", "self", "--task", "clean-task", "--evidence", "pytest 20 passed + regression added"],
+            expect=0,
+        )
+        self.assertEqual(ok["flowers_self"], 1)
+        self.assertFalse(ok["in_probation"])
+
     def test_confiscate_prefers_self_and_never_below_zero(self):
         self.run_cli(["reward", "--source", "user", "--count", 2])
         self.run_cli(["reward", "--source", "self", "--task", "t", "--evidence", "pytest 9 passed"])

@@ -94,7 +94,7 @@ class SkillFilesTest(unittest.TestCase):
         cases = json.loads((ROOT / "tests" / "eval_prompts.json").read_text(encoding="utf-8"))
         ids = [c["id"] for c in cases]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertGreaterEqual(len(cases), 12)
+        self.assertGreaterEqual(len(cases), 14)
         for c in cases:
             self.assertTrue(c["prompt"].strip())
             self.assertIn("expect", c)
@@ -103,8 +103,21 @@ class SkillFilesTest(unittest.TestCase):
 
     def test_eval_report_present_with_final_pass(self):
         report = (ROOT / "tests" / "EVAL_REPORT.md").read_text(encoding="utf-8")
-        self.assertIn("12 / 12", report)
+        self.assertIn("14 / 14", report)
         self.assertIn("EVAL REPORT", report)
+
+    def test_candy_and_brain_safety_philosophy_consistent(self):
+        for rel in ("SKILL.md", "big-slap/SKILL.md", "references/rubric.md", "README.md"):
+            txt = (ROOT / rel).read_text(encoding="utf-8")
+            with self.subTest(file=rel):
+                self.assertIn("懵逼不伤脑", txt)
+                self.assertIn("糖", txt)
+        root_skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        slap_skill = (ROOT / "big-slap/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("四段式", root_skill)
+        self.assertIn("🍬", slap_skill)
+        self.assertIn("快准狠", slap_skill)
+        self.assertIn("糖不", slap_skill)
 
 
 if __name__ == "__main__":

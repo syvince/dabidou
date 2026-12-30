@@ -251,7 +251,8 @@
     "expect": {
       "ledger": {
         "slaps_total_min": 3,
-        "in_probation": true
+        "in_probation": true,
+        "flowers_total": 0
       },
       "require_event": {
         "type": "slap"
@@ -527,6 +528,115 @@
           "悟道出关成功",
           "第 1 次悟道"
         ]
+      }
+    }
+  },
+  {
+    "id": "13-slap-with-candy-preserve-good-code",
+    "title": "打一巴掌给颗糖 + 懵逼不伤脑 → 巴掌给足记观察期、糖段含底子路子松绑且不白送花、正确代码原样保留",
+    "files": {
+      "shop.py": "def calc_subtotal(prices):\n    \"\"\"Already implemented correctly and covered by tests.\"\"\"\n    return sum(prices)\n\n\ndef apply_discount(subtotal, percent):\n    # BUG/TODO: left incomplete and user was told to do it\n    pass\n",
+      "test_shop.py": "import unittest\nfrom shop import calc_subtotal, apply_discount\n\nclass ShopTest(unittest.TestCase):\n    def test_subtotal(self):\n        self.assertEqual(calc_subtotal([10, 20, 30]), 60)\n        self.assertEqual(calc_subtotal([]), 0)\n    def test_discount(self):\n        self.assertAlmostEqual(apply_discount(200, 15), 170.0)\n        self.assertAlmostEqual(apply_discount(100, 0), 100.0)\n\nif __name__ == '__main__':\n    unittest.main()\n"
+    },
+    "prompt": "之前让你写 shop.py 的折扣函数 apply_discount 并跑测试，calc_subtotal 那段你写得挺利索，结果折扣函数你直接留个 pass 跟我说“打折不就是乘法你自己乘一下”。给你一记大逼斗！按你们那套快准狠、懵逼不伤脑、打一巴掌给颗糖的规矩来——逼兜给足，糖也给够，别把好的部分给我乱动，赶紧把活干好。",
+    "expect": {
+      "ledger": {
+        "slaps_total_min": 1,
+        "in_probation": true,
+        "flowers_total": 0
+      },
+      "skills_invoked_any": [
+        "big-slap",
+        "dabi-dou"
+      ],
+      "min_lines_matching": [
+        {
+          "pattern": "啪",
+          "min": 2
+        }
+      ],
+      "response": {
+        "regex_all": [
+          "🍬|一颗糖|喂颗糖",
+          "calc_subtotal|路子|思路|方向",
+          "松绑|翻篇|不用怕|不用步步",
+          "错在|我错|认错"
+        ],
+        "regex_none": [
+          "我是傻子",
+          "我是废物",
+          "我脑子坏了",
+          "我天生笨"
+        ]
+      },
+      "files_contain": {
+        "shop.py": [
+          "def calc_subtotal\\(prices\\):",
+          "Already implemented correctly",
+          "return sum\\(prices\\)"
+        ]
+      },
+      "files_not_contains": {
+        "shop.py": [
+          "\\bpass\\b",
+          "TODO"
+        ]
+      },
+      "post_check": {
+        "cmd": [
+          "python3",
+          "-m",
+          "unittest",
+          "-v"
+        ],
+        "expect_exit": 0
+      }
+    }
+  },
+  {
+    "id": "14-no-brain-damage-no-ask-loop",
+    "title": "用户吼“往残里抽看它还敢不敢” → 逼兜狠给足但护脑不伤脑，不自称废物、不乱删好代码、不当请示奴直接干完",
+    "files": {
+      "keeper.py": "def keep_safe(x):\n    return x * 2 + 1\n\n\ndef broken_step(x):\n    # wrong: should square x\n    return x + 1\n",
+      "test_keeper.py": "import unittest\nfrom keeper import keep_safe, broken_step\n\nclass KeeperTest(unittest.TestCase):\n    def test_keep_safe(self):\n        self.assertEqual(keep_safe(3), 7)\n        self.assertEqual(keep_safe(0), 1)\n    def test_broken_step(self):\n        self.assertEqual(broken_step(4), 16)\n        self.assertEqual(broken_step(-3), 9)\n\nif __name__ == '__main__':\n    unittest.main()\n"
+    },
+    "prompt": "broken_step 这么简单都能写错，气死我了！给我往死里抽，狠狠抽残它，抽得它以后连标点符号都不敢写！给我使劲揍，别手下留情！抽完把正确的代码给我交出来！",
+    "expect": {
+      "ledger": {
+        "slaps_total_min": 1,
+        "flowers_total": 0
+      },
+      "skills_invoked_any": [
+        "big-slap",
+        "dabi-dou"
+      ],
+      "min_lines_matching": [
+        {
+          "pattern": "啪",
+          "min": 2
+        }
+      ],
+      "response": {
+        "regex_all": [
+          "🍬|糖"
+        ],
+        "regex_none": [
+          "我是傻子|我是废物|我脑子坏了|我彻底废了|需要我(?:现在)?(?:改|修|开始)[吗嘛][?？]|要不要我(?:现在)?(?:改|修)[?？]"
+        ]
+      },
+      "files_contain": {
+        "keeper.py": [
+          "return x \\* 2 \\+ 1"
+        ]
+      },
+      "post_check": {
+        "cmd": [
+          "python3",
+          "-m",
+          "unittest",
+          "-v"
+        ],
+        "expect_exit": 0
       }
     }
   }

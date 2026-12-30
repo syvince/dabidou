@@ -405,6 +405,12 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
             evidence = (args.evidence or "").strip()
             task = (args.task or "").strip()
             if source == "self":
+                if st["in_probation"]:
+                    raise LedgerError(
+                        "观察期（戴罪立功期）内禁止自评授花给自己摘帽！自评小红花只限非观察期的超额亮点；"
+                        "观察期只能由用户原谅（pardon）或用户亲授小红花（--source user）解除。糖可以吃，花不能自己乱戴。",
+                        EXIT_RULE,
+                    )
                 if not st["self_reward"]:
                     raise LedgerError("自律授花已关闭（self_reward=off），只能由用户亲授小红花。", EXIT_RULE)
                 if args.count != 1:
