@@ -58,8 +58,8 @@
 直接克隆本仓库（公开仓库，无需私有权限即可拉取；也可 fork 到你自己的仓库后替换 URL）：
 
 ```sh
-git clone http://180.201.12.46:6700/vincegnu/dabi-dou.git
-cd dabi-dou
+git clone http://180.201.12.46:6700/vincegnu/dabidou.git
+cd dabidou
 ```
 
 也可以直接在仓库页面下载源码 ZIP 解压，`cd` 进解压后的目录，后续安装命令完全一样。
