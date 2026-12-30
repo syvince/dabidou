@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SKILL_FILES = {
+    "dabi-dou": ROOT / "SKILL.md",
+    "big-slap": ROOT / "big-slap" / "SKILL.md",
+    "little-red-flower": ROOT / "little-red-flower" / "SKILL.md",
+}
+
+
+def parse_frontmatter(text: str):
+    m = re.match(r"^---\n(.*?)\n---\n(.*)$", text, re.S)
+    if not m:
+        raise AssertionError("missing YAML frontmatter block")
+    raw, body = m.group(1), m.group(2)
+    data = {}
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        if line.startswith((" ", "\t")):
+            raise AssertionError(f"indented frontmatter line not supported by ZCode: {line!r}")
+        if ":" not in line:
+            raise AssertionError(f"invalid frontmatter line: {line!r}")
+        k, v = line.split(":", 1)
+        data[k.strip()] = v.strip().strip('"').strip("'")
+    return data, body
+
+
+class SkillFilesTest(unittest.TestCase):
+    def test_frontmatter_compatible_with_zcode_and_claude(self):
+        for expected_name, path in SKILL_FILES.items():
+            with self.subTest(skill=expected_name):
+                text = path.read_text(encoding="utf-8")
+                fm, body = parse_frontmatter(text)
+                self.assertLessEqual(set(fm), {"name", "description"})
+                self.assertEqual(fm["name"], expected_name)
+                self.assertRegex(fm["name"], r"^[a-z0-9][a-z0-9-]{0,63}$")
+                desc = fm["description"]
+                # ZCode truncates description around ~250 chars in skill listings and drops >1024.
+                self.assertGreaterEqual(len(desc), 40)
+                self.assertLessEqual(len(desc), 240, f"description too long for 250-char listing preview: {len(desc)}")
+                self.assertLess(len(desc), 1024)
+                self.assertTrue(body.strip())
+                self.assertLess(len(text.splitlines()), 500)
+
+    def test_referenced_files_exist(self):
+        self.assertTrue((ROOT / "scripts" / "ledger.py").is_file())
+        self.assertTrue((ROOT / "scripts" / "install.py").is_file())
+        self.assertTrue((ROOT / "references" / "rubric.md").is_file())
+        self.assertTrue((ROOT / "assets" / "banner.txt").is_file())
+
+    def test_banner_is_big_palm_and_red_flower_pure_ascii(self):
+        banner = (ROOT / "assets" / "banner.txt").read_text(encoding="utf-8")
+        lines = banner.splitlines()
+        self.assertGreaterEqual(len(lines), 30)
+        self.assertTrue(all(ord(ch) < 128 for ch in banner), "ASCII banner must stay pure ASCII")
+        self.assertLessEqual(max(len(line) for line in lines), 80)
+        self.assertIn("BIG PALM", banner)
+        self.assertIn("SMACK!", banner)
+        self.assertIn("RED FLOWER", banner)
+        left_half = "\n".join(line[:38] for line in lines)
+        right_half = "\n".join(line[50:] for line in lines)
+        self.assertGreater(left_half.count("|   |"), 12, "expected four distinct finger columns in palm")
+        self.assertIn("@", right_half, "flower center missing")
+        self.assertGreater(right_half.count("*"), 40, "flower petals missing")
+        self.assertNotIn("Paw enforcement", banner)
+
+    def test_readme_mirrors_reference_structure_and_banner(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        banner = (ROOT / "assets" / "banner.txt").read_text(encoding="utf-8").strip("\n")
+        self.assertIn(banner, readme, "README top ASCII banner must match assets/banner.txt")
+        for heading in ("## Install", "## Usage", "## License"):
+            self.assertIn(heading, readme)
+        self.assertIn("## Onboarding:", readme)
+        self.assertIn("big-slap", readme)
+        self.assertIn("little-red-flower", readme)
+        # Top art block appears near the top of README before Install, replacing the cat.
+        self.assertLess(readme.index("RED FLOWER"), readme.index("## Install"))
+
+    def test_license_preserves_upstream_mit_copyright(self):
+        lic = (ROOT / "LICENSE").read_text(encoding="utf-8")
+        self.assertIn("MIT License", lic)
+        self.assertIn("Aditya Prawira", lic)
+
+    def test_eval_assets_and_scripts_compile(self):
+        import json
+        import py_compile
+
+        cases = json.loads((ROOT / "tests" / "eval_prompts.json").read_text(encoding="utf-8"))
+        ids = [c["id"] for c in cases]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertGreaterEqual(len(cases), 12)
+        for c in cases:
+            self.assertTrue(c["prompt"].strip())
+            self.assertIn("expect", c)
+        for rel in ("scripts/ledger.py", "scripts/install.py", "tests/run_model_evals.py"):
+            py_compile.compile(str(ROOT / rel), doraise=True)
+
+    def test_eval_report_present_with_final_pass(self):
+        report = (ROOT / "tests" / "EVAL_REPORT.md").read_text(encoding="utf-8")
+        self.assertIn("12 / 12", report)
+        self.assertIn("EVAL REPORT", report)
+
+
+if __name__ == "__main__":
+    unittest.main()
