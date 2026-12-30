@@ -263,29 +263,28 @@ python3 "$L" config --self-reward off    # 关闭模型自评领花（只允许�
 python3 "$L" config --self-reward on
 ```
 
-**账本文件在哪**：默认写在 `~/.dabi-dou/ledger.json`（不污染项目仓库），**默认所有对话、所有项目共享同一个全局桶 `projects["global"]`**。可用环境变量 `DABI_DOU_HOME` 改目录、`DABI_DOU_STATE` 指定文件，或给脚本传 `--file <路径>` 覆盖。
+**账本文件在哪**：默认写在 `~/.dabi-dou/ledger.json`（不污染项目仓库），**默认每个会话一个独立桶（`session:<session_id>`）**——一个会话一本账，不跨会话连坐。可用环境变量 `DABI_DOU_HOME` 改目录、`DABI_DOU_STATE` 指定文件，或给脚本传 `--file <路径>` 覆盖。
 
-### 多对话共享与自动同步（换对话照样认账，不互相顶号）
+### 按会话隔离账本与显式共享（谁犯错罚谁，别人不背锅）
 
-铁子的 Agent 往往同时开着很多对话窗口。这套账本默认按**“同一个 Agent 一本总账”**设计，专治跨对话失忆与多对话打架：
+不同对话窗口各自独立算账，默认**绝不把隔壁对话挨的巴掌、观察期或罪状塞给无辜对话**：
 
-- **赏罚与观察期跨对话/跨目录共享**：在 A 对话挨的逼兜、小红花、观察期（报完成必附验证、禁自评花解观察期）与懒犯连击升档，换到 B 对话、换到别的项目目录照样生效；真巴掌累计 `real_slaps_total` 与悟道次数也是全局共一本。用户在**任意对话**里原谅（`pardon`）或亲授小红花，解的是整个共享总账的观察期（所有对话同步解除）。
-- **新对话同步“罪状记忆”，不只有计数器**：`status` 与新增的 `context` 命令都会输出**近期真掌罪状（`--reason`）和当前生效纪律**。技能规则已要求**每个新对话首次触发奖惩技能先跑 `ledger.py context`**（只读、不写盘）；装了自动钩子后连这一步都由宿主自动注入。
-- **想要分账，显式开关**：
-  - 按项目（git 根目录）分桶：加 `--project-scope` 或设环境变量 `DABI_DOU_PROJECT_SCOPE=1`；
-  - 按自定义名称分账：加 `--scope <名字>` 或设 `DABI_DOU_SCOPE`（不同名字互不影响，`--scope global` 回到全局桶）；
-  - 老版本已攒下的按项目分桶会在升级到全局共享后**一次性无损合并**进全局总账（旧桶原样保留在文件里供审计、不重复计入，`reset` 不会把旧桶复活）。
-- **多对话并行悟道不串台**：悟道三问与实测 `verify` 凭证按会话键隔离存放。多个对话同时悟道时带上各自的 `--session-id <对话标识>`（或设 `DABI_DOU_SESSION`），四步命令全程用同一个值——A 对话跑绿的验证不能被 B 对话借去出关；某个对话出关结清本轮悟道后，本轮其他未走完的半成品会话一并失效。不带 `--session-id` 走默认通道，单对话用法完全不变。
-- **可选自动注入钩子（新对话没触发技能也自动背着观察期）**：
+- **一会话一本独立账**：桶键 `session:<session_id>`（按 `--session-id` → `DABI_DOU_SESSION` → `ZCODE_SESSION_ID` → `CLAUDE_SESSION_ID` → 钩子 `session_id` 解析）。本对话挨的巴掌、小红花、观察期与懒犯升档只在本对话生效；同一个对话换目录还是同一本账，另开一个新对话就是全新干净账本。
+- **显式共享才共享（三种方式，按需选一种）**：
+  - **共享组**：加 `--scope <组名>` 或环境变量 `DABI_DOU_SCOPE=<组名>` → 同一组名的所有调用共用一本账（比如你说“这几个对话放一个组一起算”）。手动 `--scope global` 只是共享组的一个特例，不做任何自动合并。
+  - **按项目共享**：加 `--project-scope` 或设 `DABI_DOU_PROJECT_SCOPE=1` → 同一 git 根项目内跨对话共享，不同项目互相隔离（且项目桶绝不并入其他桶）。
+  - **独立文件**：用 `--file` 指定完全独立的账本 JSON 文件。
+- **旧版本数据不丢也不乱串**：早期按目录或全局攒下的旧桶原样保留在 `ledger.json` 中备查，**不会自动合并**进新会话账本；`reset` 只清当前作用域桶。
+- **解罚归属用户**：观察期只有用户明确原谅（`pardon`）或用户亲授小红花（`--source user`）或悟道出关才能解除（且只解当前账本）。模型严禁自调 `pardon`、严禁冒充 `--source user`，自评花观察期内照样被脚本拒绝。糖只安抚不抵账。
+- **自动注入钩子按会话隔离**：装了钩子后，`SessionStart` / `UserPromptSubmit` 只按当前会话 ID 读取**本会话账本**的状态——本对话有观察期/未抵消真掌/欠悟道时注入本对话的纪律和本账本罪状；**本对话账本干净时静默退出 0、不注入任何别人的罪状**。
 
 ```sh
-# ZCode（用户级）：写入 ~/.zcode/cli/config.json 的 hooks.events，设 enabled: true
+# 安装或更新技能（常规安装不会动现有钩子配置；首次要装钩子才加 --with-hooks）
+python3 scripts/install.py --platform zcode --scope user
+# 首次安装自动钩子（幂等，不重复叠加）：
 python3 scripts/install.py --platform zcode --scope user --with-hooks
-# Claude Code（用户级）：写入 ~/.claude/settings.json 的 hooks
-python3 scripts/install.py --platform claude --scope user --with-hooks
+# Claude Code 对应 --platform claude
 ```
-
-  注册的是 `SessionStart` 与 `UserPromptSubmit` 钩子（ZCode 用跨平台 `process` 钩子直接跑 python，不经 shell）：账本处于观察期、有未抵消真掌、欠九掌悟道或懒犯连击非零时，把纪律和近期真掌罪状作为 `additionalContext` 自动注入当前对话；**一切正常时静默退出 0、输出为空，不占上下文、不打扰聊天**。重复安装自动去重不叠加，写配置前自动备份；`--uninstall` 会自动移除本技能的钩子组、不动你已有的其他钩子并恢复原 `enabled` 值。
 
 ## Punishments and Rewards
 
@@ -301,8 +300,8 @@ python3 scripts/install.py --platform claude --scope user --with-hooks
 
 ```sh
 L=~/.zcode/skills/dabi-dou/scripts/ledger.py
-python3 "$L" status                                  # 查看共享账本、近期真掌罪状与生效纪律
-python3 "$L" context                                 # 新对话同步跨对话共享纪律（只读，不写盘）
+python3 "$L" status                                  # 查看当前会话账本、近期真掌罪状与生效纪律
+python3 "$L" context                                 # 同步当前会话账本纪律（只读，不写盘）
 python3 "$L" context --hook UserPromptSubmit         # 宿主 Hook 模式：有事注入 JSON，无事静默退出 0
 python3 "$L" slap --severity 1 --reason "留 pass 偷懒" # 手动记 1 记真巴掌（进观察期）
 python3 "$L" slap --ceremonial --reason "形式掌纯玩梗" # 形式掌：只加次数，不进观察期

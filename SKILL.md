@@ -20,12 +20,15 @@ description: 大逼斗与小红花奖惩系统（快准狠、懵逼不伤脑、�
 - 子技能文件：`"<SKILL_DIR>/big-slap/SKILL.md"` 与 `"<SKILL_DIR>/little-red-flower/SKILL.md"`；平铺安装时也可能在 `"<SKILL_DIR>/../big-slap/SKILL.md"`。
 - 完整判定细则、糖与 PUA 话术库：`references/rubric.md`（相对 `<SKILL_DIR>` 读取，找不到按本文件内置规则执行）。
 
-## 跨对话全局共享（多会话必守，先同步再动手）
+## 按会话独立账本（默认一个会话一本账，铁律）
 
-- **默认一本全局总账（`scope_key="global"`）**：本 Agent 在所有对话、所有项目目录里挨的逼兜、小红花、观察期、懒犯连击和悟道真掌数**全部共享同一本账**。铁子在 A 对话抽了你，换到 B 对话你照样背着观察期，绝不许说“这个对话没挨过打”。
-- **新对话首次触发本技能先同步（只读、快、不写盘）**：跑 `python3 "<SKILL_DIR>/scripts/ledger.py" context` 读当前共享纪律与**近期真掌罪状**（若已用 `--with-hooks` 装了自动钩子，用户消息或会话开始时会自动注入，同步省一步；不确定状态就补跑 `context`）。状态正常且无欠账时钩子静默不刷屏。
-- **共享解罚铁律**：`pardon`（用户原谅）或 `--source user` 亲授花会解除**全局共享**观察期——那是用户在饶整个 Agent，不是饶某一个窗口。**模型严禁主动调 `pardon`、严禁冒充 `--source user` 解观察期**（观察期内自评花照旧退出码 3 拒绝）。
-- **想要分账再显式隔离**：`--scope <名字>`（或环境变量 `DABI_DOU_SCOPE`）建独立命名账；`--project-scope`（或 `DABI_DOU_PROJECT_SCOPE=1`）按 git 根目录分桶。升级前的旧项目分桶会一次性**无损合并**进全局总账（原分桶保留在 `ledger.json` 不删、不重复计入，`reset` 不会把它们复活）。
+- **别人没犯错就不许陪着挨**：默认桶键是 `session:<session_id>`（由 `--session-id` → `DABI_DOU_SESSION` → `ZCODE_SESSION_ID` → `CLAUDE_SESSION_ID` → hook stdin `session_id` 解析），**一个会话一本独立账**。本对话挨的巴掌、观察期、花、懒犯连击只记在本会话桶里；**隔壁对话/别的项目挨的巴掌绝不进本桶，本对话也不替别人背观察期**。同一对话里换工作目录不变桶，新开会话就是全新干净账本。
+- **首次触发先只读同步本会话状态**：跑 `python3 "<SKILL_DIR>/scripts/ledger.py" context`（只读不写盘）；装了 Hook 时宿主会按当前 `session_id` 自动注入**本会话**账本状态——本账本干净时钩子完全静默，绝不拿别的会话的罪状刷屏。
+- **解罚归属用户（仅作用于当前账本）**：`pardon`（用户原谅）与 `--source user`（用户亲授花）解除的是**当前账本桶**的观察期；**模型严禁主动调 `pardon`、严禁冒充 `--source user` 解观察期**（观察期内自评花照样退出码 3 拒绝）。糖只安抚不抵账。
+- **只有显式下令才共享**：
+  - `--scope <名字>`（或环境变量 `DABI_DOU_SCOPE=<名字>`）→ 指定共享组 `custom:<名字>`：所有带同一 `--scope` 的调用共用一本账（用户明说“这几个对话共用账本/开个组一起罚”时才用；`--scope global` 只是手动共享组特例）；
+  - `--project-scope`（或 `DABI_DOU_PROJECT_SCOPE=1`）→ 按 git 根目录共享项目账（同项目跨对话共享、不同项目隔离，**绝不并入会话桶或其他项目桶**）；
+  - 旧版本遗留桶原样保留在 `ledger.json` 中备查，**绝不自动合并**进任何会话/项目/共享组桶。
 
 ## 口语自然触发（重点：不用斜杠、不用技能名、不用带“大逼斗”三个字）
 
@@ -49,7 +52,7 @@ description: 大逼斗与小红花奖惩系统（快准狠、懵逼不伤脑、�
 | 用户夸/下令奖励：“小红花”“干得漂亮”“真棒”“奖励你”“这次靠谱” | 执行 **小红花**（优先 `Skill(skill="little-red-flower")`；不可用按下方「小红花速查」） |
 | 用户没下命令，模型自查到 C1–C4 或刚偷懒想自律 | 先 `ledger.py status` 看 `auto_slap`；为 `true` 则自领 `combo`/`slap --source self` 并喂糖，为 `false` 则跳过挨打直接改正 |
 | “看账本 / 几朵小红花 / 挨了几巴掌 / status” | 直接 `ledger.py status` 简洁展示（自带近期真掌罪状与观察期铁律；同步跨对话状态用 `ledger.py context`） |
-| “解除观察期 / 饶了你 / 算了” | **仅限用户明确要求时**跑 `ledger.py pardon`（解全局共享观察期并清零懒犯连击，所有对话同步解除；模型严禁自调解罚） |
+| “解除观察期 / 饶了你 / 算了” | **仅限用户明确要求时**跑 `ledger.py pardon`（解当前账本观察期并清零懒犯连击；模型严禁自调解罚） |
 | “关观察期” | `ledger.py probation --reason "<原因>"` |
 | “没收小红花” | `ledger.py confiscate --count <N>`（默认 1，优先扣自评花） |
 | “关闭/开启自动大逼斗” | `ledger.py config --auto-slap off`（或 `on`）。关闭后模型不再自律自抽，用户手动下令照抽 |

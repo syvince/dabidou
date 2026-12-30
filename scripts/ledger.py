@@ -2,8 +2,9 @@
 """Persistent slap & little-red-flower ledger for the Dabi Dou skill.
 
 Stdlib-only, cross-platform, atomic writes with cross-process file locking.
-By default all conversations/projects of the agent share ONE global ledger
-(`scope_key="global"` in ledger.json) so slaps and probation carry across chats.
+By default EACH SESSION gets its own isolated ledger bucket (`scope_key="session:<session_id>"`),
+so one chat's slaps never punish another chat. Explicit `--scope <group>` (shared group)
+or `--project-scope` opt into shared buckets.
 State lives outside project repositories by default so working trees stay clean.
 """
 from __future__ import annotations
@@ -29,7 +30,7 @@ MAX_COMBO_LINES = 10
 ENLIGHTENMENT_INTERVAL = 9
 
 GLOBAL_SCOPE_KEY = "global"
-GLOBAL_SCOPE_NAME = "全局共享"
+GLOBAL_SCOPE_NAME = "显式全局共享"
 DEFAULT_SESSION_KEY = "default"
 MAX_SESSION_KEY_LEN = 128
 
@@ -267,100 +268,54 @@ def find_project_root(cwd_arg: Optional[str]) -> Path:
 
 
 def scope_key_for(
-    cwd_arg: Optional[str], scope_arg: Optional[str], project_scope: bool = False
+    cwd_arg: Optional[str],
+    scope_arg: Optional[str],
+    project_scope: bool = False,
+    session_key: str = DEFAULT_SESSION_KEY,
 ) -> Tuple[str, str]:
+    """Resolve isolated bucket key. Default is ONE SESSION = ONE LEDGER bucket.
+
+    - Default: session:<session_id> (stable across cwd changes inside one chat; distinct across chats)
+    - Explicit --scope <name>: custom:<name> shared group (including manual --scope global -> "global")
+    - Explicit --project-scope: git root path key (project group, never merged elsewhere)
+    """
     if scope_arg:
         if scope_arg == GLOBAL_SCOPE_KEY:
             return GLOBAL_SCOPE_KEY, GLOBAL_SCOPE_NAME
         return f"custom:{scope_arg}", scope_arg
     if project_scope:
         root = find_project_root(cwd_arg)
-        return str(root), root.name or str(root)
-    return GLOBAL_SCOPE_KEY, GLOBAL_SCOPE_NAME
+        return str(root), f"项目:{root.name or root}"
+    sk = (session_key or DEFAULT_SESSION_KEY)[:MAX_SESSION_KEY_LEN]
+    return f"session:{sk}", f"会话({sk[-8:]})"
 
 
-def resolve_session_key(session_arg: Optional[str]) -> str:
+def resolve_session_key(session_arg: Optional[str], stdin_session: str = "") -> str:
+    """Canonical session key shared by model Bash calls and hooks.
+
+    Priority: --session-id > DABI_DOU_SESSION > ZCODE_SESSION_ID > CLAUDE_SESSION_ID
+              > hook stdin session_id > "default".
+    In ZCode both Bash and hook subprocesses carry the same ZCODE_SESSION_ID,
+    and hook stdin session_id is the same session id.
+    """
     raw = (
         (session_arg or "").strip()
         or os.environ.get("DABI_DOU_SESSION", "").strip()
-        or os.environ.get("CLAUDE_SESSION_ID", "").strip()
         or os.environ.get("ZCODE_SESSION_ID", "").strip()
+        or os.environ.get("CLAUDE_SESSION_ID", "").strip()
+        or (stdin_session or "").strip()
     )
     return raw[:MAX_SESSION_KEY_LEN] if raw else DEFAULT_SESSION_KEY
 
 
-def is_legacy_project_bucket(key: str) -> bool:
-    return key != GLOBAL_SCOPE_KEY and not key.startswith("custom:") and Path(key).is_absolute()
+def prepare_scope_state(data: Dict[str, Any], key: str, persist: bool = False) -> Dict[str, Any]:
+    """Return ONLY the exact requested bucket, normalized. Never auto-merge other buckets.
 
-
-def merge_project_states(buckets: List[Dict[str, Any]]) -> Dict[str, Any]:
-    norm = [normalize_project(b) for b in buckets]
-    if not norm:
-        return default_project_state()
-    base = default_project_state()
-    base["slaps_total"] = sum(b["slaps_total"] for b in norm)
-    base["real_slaps_total"] = sum(b["real_slaps_total"] for b in norm)
-    base["unresolved_slaps"] = sum(b["unresolved_slaps"] for b in norm)
-    base["flowers_user"] = sum(b["flowers_user"] for b in norm)
-    base["flowers_self"] = sum(b["flowers_self"] for b in norm)
-    base["flowers_total"] = base["flowers_user"] + base["flowers_self"]
-    base["enlightenments_total"] = min(
-        sum(b["enlightenments_total"] for b in norm),
-        base["real_slaps_total"] // ENLIGHTENMENT_INTERVAL,
-    )
-    base["enlightened"] = all(b["enlightened"] for b in norm)
-    base["in_probation"] = any(b["in_probation"] for b in norm)
-    base["laziness_streak"] = max(b["laziness_streak"] for b in norm)
-    base["auto_slap"] = all(b["auto_slap"] for b in norm)
-    base["self_reward"] = all(b["self_reward"] for b in norm)
-    tasks: List[str] = []
-    for b in norm:
-        for t in b["self_reward_tasks"]:
-            if t not in tasks:
-                tasks.append(t)
-    base["self_reward_tasks"] = tasks[-MAX_TASKS:]
-    events = [e for b in norm for e in b["events"] if isinstance(e, dict)]
-    events.sort(key=lambda e: str(e.get("ts", "")))
-    base["events"] = events[-MAX_EVENTS:]
-    for b in sorted(norm, key=lambda x: str(x.get("updated_at", ""))):
-        if b.get("enlighten_session"):
-            base["enlighten_sessions"][DEFAULT_SESSION_KEY] = b["enlighten_session"]
-        if b.get("last_insight"):
-            base["last_insight"] = b["last_insight"]
-    return normalize_project(base)
-
-
-def prepare_scope_state(data: Dict[str, Any], key: str, persist: bool) -> Dict[str, Any]:
-    """Load normalized bucket; one-time non-destructive merge of legacy project buckets into global.
-
-    Read-only callers pass persist=False and receive an accurate in-memory preview with zero disk writes.
-    Mutating callers persist the merged `global` bucket once and set `global_migrated` so `reset` never
-    resurrects legacy buckets (legacy buckets stay untouched in `projects` for audit).
+    Legacy buckets from older versions stay untouched in data["projects"] for audit,
+    and are never merged into session, project, custom, or global buckets.
     """
     projects = data.setdefault("projects", {})
-    if key != GLOBAL_SCOPE_KEY:
-        return normalize_project(projects.get(key))
-    if data.get("global_migrated"):
-        return normalize_project(projects.get(key))
-    legacy = [normalize_project(v) for k, v in projects.items() if is_legacy_project_bucket(k)]
-    existing_global = (
-        [normalize_project(projects[key])]
-        if key in projects and isinstance(projects.get(key), dict)
-        else []
-    )
-    merged = merge_project_states(existing_global + legacy)
-    if persist:
-        projects[key] = merged
-        data["global_migrated"] = True
-        if legacy:
-            record_event(
-                merged,
-                "config",
-                "user",
-                0,
-                f"跨对话共享升级：合并 {len(legacy)} 个旧项目分桶到全局共享总账（原分桶保留在账本文件中不重复计入）",
-            )
-    return merged
+    return normalize_project(projects.get(key))
 
 
 def load_state(path: Path) -> Tuple[Dict[str, Any], bool]:
@@ -503,13 +458,13 @@ def discipline_rules_for(st: Dict[str, Any]) -> List[str]:
     rules: List[str] = []
     if st["in_probation"]:
         rules.append(
-            "观察期生效（跨对话共享）：每次声称完成必须附本回合刚跑的真实验证输出，未跑就说未验证；"
-            "禁止 --source self 自评小红花解观察期；糖不抵巴掌账。仅用户 pardon、用户亲授小红花或悟道出关可解除。"
+            "观察期生效（当前账本独立）：每次声称完成必须附本回合刚跑的真实验证输出，未跑就说未验证；"
+            "禁止 --source self 自评小红花解观察期；糖不抵巴掌账；模型不得自调 pardon 自解。仅用户明确原谅（pardon）、用户亲授小红花或悟道出关可解除。"
         )
     if pending_enlightenment_for(st):
         rules.append(
             "九掌悟道门槛已到且欠着悟道未完成：优先走龙场悟道四步（enlighten-start → reflect → act → enlighten），"
-            "reward/pardon 跳不过；多对话并行悟道请各带 --session-id 隔离进度。"
+            "reward/pardon 跳不过。"
         )
     elif st["enlightened"]:
         rules.append("悟道加持中（enlightened=true）：再挨非 ceremonial 真掌立即道心破碎，恪守铁规。")
@@ -518,8 +473,8 @@ def discipline_rules_for(st: Dict[str, Any]) -> List[str]:
             f"连续懒犯 {st['laziness_streak']} 次：下一次自动 combo 为 {auto_combo_for_streak(st['laziness_streak'])} 连（3→5→7 升档）。"
         )
     rules.append(
-        "默认全局共享账本：本 Agent 在任何对话/项目里挨的巴掌、观察期与小红花都是同一本总账；"
-        "新对话或换目录后先跑 ledger.py context 同步，不得当作没挨过揍。"
+        "默认按会话隔离：一个会话一本独立账（不同会话各自独立，换目录不变账）；"
+        "其他会话挨的巴掌与你无关，本对话欠的账只在指定了同一 --scope 共享组的对话间共享。"
     )
     return rules
 
@@ -595,7 +550,7 @@ def render_status(p: Dict[str, Any]) -> str:
         lines.append("📌 观察期纪律：报完成必附本回合真实验证；禁止自评花解观察期；糖不抵巴掌账。")
     crimes = p.get("recent_crimes") or []
     if crimes:
-        lines.append("🧾 近期真掌罪状（跨对话共享，勿重犯）：")
+        lines.append("🧾 本账本近期真掌罪状（勿重犯）：")
         for c in crimes[:3]:
             reason = str(c.get("reason", "")).replace("\n", " ")[:70]
             lines.append(f"  - [{_short_ts(c.get('ts', ''))}] ×{c.get('count', 1)} {reason}")
@@ -647,7 +602,7 @@ def context_payload(
             for r in base["discipline"]:
                 ctx_lines.append(f"- {r}")
             if base["recent_crimes"]:
-                ctx_lines.append("近期真掌罪状（跨对话共享，严禁换个对话重犯）：")
+                ctx_lines.append("近期真掌罪状（严禁重犯）：")
                 for c in base["recent_crimes"][:3]:
                     ctx_lines.append(f"- ×{c['count']} {c['reason'].replace(chr(10), ' ')[:80]}")
             hook_output = {
@@ -678,11 +633,6 @@ def emit(payload: Dict[str, Any], as_json: bool, extra_text: str = "") -> None:
 
 def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
     path = resolve_state_file(args.file)
-    scope_arg = getattr(args, "scope", None) or os.environ.get("DABI_DOU_SCOPE") or None
-    project_scope = bool(getattr(args, "project_scope", False)) or os.environ.get(
-        "DABI_DOU_PROJECT_SCOPE", ""
-    ).strip().lower() in ("1", "true", "on", "yes")
-    key, project_name = scope_key_for(args.cwd, scope_arg, project_scope=project_scope)
     cmd = args.command
     exclusive = cmd not in ("status", "context")
 
@@ -697,7 +647,12 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
                     stdin_session = parsed["session_id"]
         except (ValueError, OSError):
             pass
-    skey = resolve_session_key((getattr(args, "session_id", None) or "") or stdin_session)
+    skey = resolve_session_key(getattr(args, "session_id", None), stdin_session)
+    scope_arg = getattr(args, "scope", None) or os.environ.get("DABI_DOU_SCOPE") or None
+    project_scope = bool(getattr(args, "project_scope", False)) or os.environ.get(
+        "DABI_DOU_PROJECT_SCOPE", ""
+    ).strip().lower() in ("1", "true", "on", "yes")
+    key, project_name = scope_key_for(args.cwd, scope_arg, project_scope=project_scope, session_key=skey)
 
     # Pre-execute external verification for enlighten-act OUTSIDE the state lock.
     # Never hold the ledger lock while running user tests (avoids stalls/deadlocks).
@@ -829,7 +784,7 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
                     )
                 else:
                     extra = (
-                        f"连续逼兜 {n} 连已入账（连续懒犯第 {st['laziness_streak']} 次，已进入观察期，跨对话共享）："
+                        f"连续逼兜 {n} 连已入账（连续懒犯第 {st['laziness_streak']} 次，已进入当前账本观察期）："
                         f"先立正站好 → 输出 {combo_lines} 句不重样的连环受击 → 狠批认错并自省根因（没借口）→ "
                         "主动完善与狠干：在需求与工程边界内主动补齐质量短板/边界测试，但不擅自加新功能、新参数或改约束外文件；"
                         "不许反问用户怎么改，自己拿真实测试验证到位。"
@@ -1042,13 +997,13 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
             st["unresolved_slaps"] = 0
             st["laziness_streak"] = 0
             record_event(st, "pardon", "user", 0, reason)
-            extra = "观察期已解除（全局共享本账的所有对话同步解除）。" if was else "当前本就不在观察期，已确认状态正常。"
+            extra = "当前账本观察期已解除。" if was else "当前本就不在观察期，已确认状态正常。"
 
         elif cmd == "probation":
             reason = (args.reason or "用户要求戴罪观察").strip()
             st["in_probation"] = True
             record_event(st, "probation", "user", 0, reason)
-            extra = "已手动进入观察期（跨对话共享）：交付必须附验证证据。"
+            extra = "已手动进入观察期（当前账本）：交付必须附验证证据。"
 
         elif cmd == "confiscate":
             before = st["flowers_total"]
@@ -1099,10 +1054,10 @@ def build_parser() -> argparse.ArgumentParser:
     # that were already supplied before the subcommand name.
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--file", default=argparse.SUPPRESS, help="指定账本 JSON 路径（覆盖默认路径）")
-    common.add_argument("--cwd", default=argparse.SUPPRESS, help="计算目录参数（默认全局共享账本；--project-scope 时用于定位 git 根）")
-    common.add_argument("--scope", default=argparse.SUPPRESS, help="自定义独立作用域名称（默认 global 全局共享；或设环境变量 DABI_DOU_SCOPE）")
-    common.add_argument("--project-scope", action="store_true", default=argparse.SUPPRESS, help="按 git 根目录分桶隔离（覆盖默认全局共享，或设 DABI_DOU_PROJECT_SCOPE=1）")
-    common.add_argument("--session-id", default=argparse.SUPPRESS, help="对话/会话标识（多对话并行悟道时隔离各自进度；也可用 DABI_DOU_SESSION）")
+    common.add_argument("--cwd", default=argparse.SUPPRESS, help="计算目录参数（--project-scope 时用于定位 git 根；默认按会话隔离与目录无关）")
+    common.add_argument("--scope", default=argparse.SUPPRESS, help="显式指定共享组名称（默认按会话隔离不共享；--scope global 为手动共享组；或设 DABI_DOU_SCOPE）")
+    common.add_argument("--project-scope", action="store_true", default=argparse.SUPPRESS, help="按 git 根目录分桶（同项目共享、跨项目隔离，覆盖默认会话隔离；或设 DABI_DOU_PROJECT_SCOPE=1）")
+    common.add_argument("--session-id", default=argparse.SUPPRESS, help="会话标识（默认按它分账本桶；也可用 --session-id 或环境变量 ZCODE_SESSION_ID / DABI_DOU_SESSION）")
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="输出机器可读 JSON")
 
     parser = argparse.ArgumentParser(description="大逼斗与小红花奖惩账本（默认跨对话全局共享）", parents=[common])
@@ -1110,10 +1065,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status", parents=[common], help="查看当前账本状态、生效纪律与近期真掌罪状")
 
-    p_ctx = sub.add_parser("context", parents=[common], help="同步跨对话共享纪律与近期罪状（只读，供新对话或 Hook 自动注入）")
+    p_ctx = sub.add_parser("context", parents=[common], help="同步当前账本纪律与近期罪状（只读，供会话同步或 Hook 自动注入）")
     p_ctx.add_argument("--hook", default=None, metavar="EVENT", help="按宿主 Hook 协议输出（如 UserPromptSubmit / SessionStart），无事需注入时静默退出 0")
 
-    p_slap = sub.add_parser("slap", parents=[common], help="记大逼斗并进入观察期（默认跨对话共享）")
+    p_slap = sub.add_parser("slap", parents=[common], help="记大逼斗并进入观察期（默认只记入当前会话账本）")
     p_slap.add_argument("--count", type=positive_count, default=1)
     p_slap.add_argument("--reason", default="")
     p_slap.add_argument("--source", choices=["user", "self"], default="user")

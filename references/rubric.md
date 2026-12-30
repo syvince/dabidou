@@ -217,40 +217,35 @@ ZCode 等客户端主要把 `name` 和 `description`（前 ~250 字符）喂给�
 - **道心破碎**：`enlightened=true` 期间若再执行非 `--ceremonial` 的 `slap`/`combo`，`enlightened` 立即变回 `false`，账本返回文本带「道心破碎」提示，重新按普通掌刑/连击处理；攒到下一个 9 倍数可再次悟道。
 - **悟道后状态自检**：模型处于悟道加持态时，交付前主动执行自己立的龙场铁规（如交付前 grep `TODO`、跑测试贴输出），不需要用户再盯——这就是“不假外求”。
 
-## 十一、跨对话全局共享、自动同步与并发安全细则
+## 十一、按会话隔离账本、显式共享组与自动同步细则
 
-### 为什么默认从“按 git 根分桶”改为“全局共享一本总账”
-旧版默认 `scope_key` 取 git 根路径，导致两个相反故障：① 换项目目录或新开非 git 目录对话就换了桶，换个对话惩罚“失忆”；② 同一仓库并行多个对话时共用一个可变状态槽，A 对话挨抽会把 B 对话一起拖进观察期甚至打破 B 的悟道加持，A 对话的 `pardon` 也会顺手洗掉 B 的观察期；悟道会话单槽还会互相覆盖三问、把 A 对话跑绿的 `verify` 借给 B 对话出关。
+### 核心原则：谁犯错罚谁，会话之间不连坐
+- 默认 `scope_key = "session:<session_id>"`，桶存于 `projects["session:<session_id>"]`（账本文件仍是 `~/.dabi-dou/ledger.json`，可用 `DABI_DOU_HOME` / `DABI_DOU_STATE` / `--file` 改路径）。**每个会话独立拥有自己的计数、花、观察期、懒犯连击、悟道状态与开关**；不同会话之间零串账、零连坐。同一 `session_id` 下无论 `cwd` 换到哪个目录都指向同一桶（换目录不换账）。
+- 会话键解析顺序（模型 Bash 与 Hook 完全同一套）：`--session-id` → `DABI_DOU_SESSION` → `ZCODE_SESSION_ID` → `CLAUDE_SESSION_ID` → Hook stdin 的 `session_id` → `"default"`（截断 128 字符）。ZCode 的 Bash 环境自带 `ZCODE_SESSION_ID` 且与 Hook stdin 的 `session_id` 同源，因此模型记账与 Hook 注入自动落在同一个桶。
+- **旧数据零自动合并**：`prepare_scope_state` 只返回请求的精确桶（不做任何跨桶合并）；旧版项目桶、`custom:` 桶或手动 `global` 桶原样保留在 `ledger.json` 中备查，绝不自动并入任何会话桶，也不写自动迁移合并标志。`reset` 只清当前作用域桶。
 
-### 现行共享模型
-1. **默认全局共享（`scope_key = "global"`）**：文件仍是 `~/.dabi-dou/ledger.json`（`DABI_DOU_HOME` / `DABI_DOU_STATE` / `--file` 可改），桶存在 `projects["global"]` 下。所有对话、所有目录共享：
-   - 计数与花：`slaps_total`、`real_slaps_total`、`unresolved_slaps`、`flowers_total`（`flowers_user` / `flowers_self`）；
-   - 纪律执行态：`in_probation`、`laziness_streak`（跨对话继承观察期与懒犯升档 3→5→7）、`enlightened`、`enlightenments_total`、悟道门槛公式不变；
-   - 配置开关 `auto_slap` / `self_reward` 与流水 `events`（`MAX_EVENTS=100` 封顶）。
-   - **共享解罚语义**：用户在**任意一个对话**里 `pardon` 或亲授 `reward --source user`，解除的是整个共享总账的观察期（所有对话同步恢复）；`reward --source self` 在共享观察期仍一律退出码 3 拒绝。模型**严禁**自调 `pardon` 或伪造 `--source user`。
-   - **旧桶迁移**：首次以默认 `global` 执行写操作时（`global_migrated` 不为 true），把 `projects` 下所有旧的绝对路径项目桶（不含 `custom:` 自定义桶与 `global` 自身）一次性合并进 `global`：计数/花/未抵消数求和、`laziness_streak` 取最大、`in_probation` 取任一在期、`enlightened`/`auto_slap`/`self_reward` 取全部满足、`enlightenments_total` 取求和与 `real//9` 的较小者（不吞欠下的悟道也不虚增）、`events` 按时间戳归并截断、自评任务去重并集；旧桶原样保留在 `projects` 中供审计不删除，之后 `reset` 只清当前作用域不会复活旧桶。只读命令（`status`/`context`）在迁移前也能返回正确的内存合并预览且**绝不写盘、不创建目录或锁文件**。
-2. **可选显式隔离（向后兼容）**：
-   - `--scope <名字>` 或环境变量 `DABI_DOU_SCOPE`：`scope_key = "custom:<名字>"`，不同名字完全独立；`--scope global` 显式回到全局桶。
-   - `--project-scope` 或环境变量 `DABI_DOU_PROJECT_SCOPE=1`：恢复按 `find_project_root(cwd)`（向上找 `.git`，找不到用当前目录）分桶，适合确实想让不同代码仓库各背各观察期的场景。
-3. **跨对话上下文同步（治“有数字没记忆”）**：
-   - `ledger.py status` 的 JSON 与纯文本现在附带 `recent_crimes`（最近最多 5 条非形式掌的 `ts`/`count`/`reason`/`source`，文本最多列 3 条）与 `discipline` 生效纪律；纯文本在观察期直接打印观察期铁律行。
-   - `ledger.py context`（只读）：输出完整共享状态、生效纪律清单与近期真掌罪状文本（`--json` 返回 `text` 等字段）。技能要求**每个新对话首次触发任一奖惩技能时先跑 `context`**。
-   - `ledger.py context --hook <Event>`（Hook 模式）：读取宿主 stdin JSON（兼容取 `session_id`），只输出符合宿主严格 schema 的 `{"hookSpecificOutput": {"hookEventName": "<Event>", "additionalContext": "..."}}` 或**完全空 stdout 并以退出码 0 结束**（`UserPromptSubmit` 下无观察期/无未抵消巴掌/无欠悟道/连击为 0 时静默不注入；`SessionStart` 有历史奖惩时给一句简报）。异常一律静默退出 0，绝不卡死宿主会话。
-   - `install.py --with-hooks`（可选，默认不改宿主配置）：为 `zcode`（`config.json` 的 `hooks.events`，`type: "process"`）或 `claude`（`settings.json` 的 `hooks.<Event>`，`type: "command"`）注册 `SessionStart` 与 `UserPromptSubmit` 钩子并设 `enabled: true`；重复安装幂等去重、写前备份配置；**卸载时自动移除本技能的钩子组**，不碰用户其他钩子，恢复原 `hooks.enabled`（若配置仅为本技能钩子所建则删除该配置文件）。
-4. **并行悟道会话隔离（`enlighten_sessions`）**：
-   - 悟道会话按会话键存于 `enlighten_sessions[<key>]`，键取 `--session-id` → `DABI_DOU_SESSION` → `CLAUDE_SESSION_ID` → `ZCODE_SESSION_ID` → `"default"`（截断 128 字符）。`st["enlighten_session"]` 始终镜像 `"default"` 键以兼容旧读取方。
-   - `enlighten-start` / `enlighten-reflect` / `enlighten-act` / `enlighten` 与 `status` / `context` 的 `enlighten_stage`、`enlighten_next_hint` 都按**当前调用者的会话键**读写：`chat-A` 的 `verify` 写入 `chat-A` 槽位，`chat-B` 无 `verify` 直接 `enlighten` 必被拒绝（退出码 3），无法蹭 A 的绿色凭证。
-   - 四步命令须全程使用同一个 `--session-id`（或环境变量）。某会话 `enlighten` 出关成功即结清全局本轮悟道（`enlightenments_total = real_slaps_total // 9`、`enlightened=true`、解共享观察期与连击、清空本轮所有剩余半成品悟道会话），不发小红花；之后再挨非 ceremonial 真掌照旧道心破碎。
-5. **并发写安全**：POSIX 用 `fcntl.flock`（写排他、只读共享锁），Windows 无 `fcntl` 时用 `msvcrt.locking` 带超时重试锁同一 `.lock` 文件；原子写 `os.replace(tmp, path)`（tmp 名含 PID），`enlighten-act` 外部验证命令仍在锁外执行避免长测试持锁卡死其他对话。
+### 只有显式指定才共享（三种显式模式）
+1. **命名共享组**：`--scope <名字>` 或环境变量 `DABI_DOU_SCOPE=<名字>` → `scope_key="custom:<名字>"`。所有带同一 `--scope` 的调用（即使会话不同、目录不同）共用该组账；组内观察期也只由组内用户亲授花/用户明确 `pardon` 或悟道出关解除。手动 `--scope global` 使用键 `"global"`（纯共享组特例，**无自动合并**）。若一次调用用了 `--scope`，同轮相关命令都带同一个 `--scope`（注意：按会话配的 Hook 只自动注入默认会话桶状态；使用 `--scope` 或 `--project-scope` 时以显式 `context --scope <组名>` / `context --project-scope` 查询为准）。
+2. **项目共享桶**：`--project-scope` 或环境变量 `DABI_DOU_PROJECT_SCOPE=1` → 按 `find_project_root(cwd)`（git 根，无 `.git` 则当前目录绝对路径）分桶；同项目跨对话共享、不同项目完全隔离，**绝不并入会话桶或全局桶**。
+3. **独立账本文件**：`--file` 或 `DABI_DOU_STATE` 指向不同 JSON 文件则彻底物理隔离。
 
-## 十一、观察期与账本文件
+### 上下文与 Hook 自动注入（只注入当前会话账）
+- `status` 与 `context`（只读、不写盘、无文件时不创建目录或锁文件）返回当前桶的 `recent_crimes`（非形式掌真罪状）与 `discipline` 纪律清单。
+- `context --hook <Event>`：按上述会话键规则只读当前会话桶，输出严格 `{"hookSpecificOutput": {"hookEventName": "<Event>", "additionalContext": "..."}}` 或**空 stdout 退出码 0**（`UserPromptSubmit` 下本桶无观察期/无未抵消巴掌/无欠悟道/连击为 0 时静默；`SessionStart` 仅在本桶有历史奖惩时简报）。异常一律静默退出 0。
+- `install.py --with-hooks`（可选）：为 zcode / claude 注册上述钩子，幂等去重、写前备份，卸载时仅移除本技能钩子组。未加 `--with-hooks` 的常规安装**不会改动现有钩子配置**（已安装的钩子继续指向已安装脚本自动生效）。
+
+### 悟道与并发安全
+- 默认会话桶天然按会话隔离悟道四步；若在 `--scope` 或 `--project-scope` 共享桶内多个会话同时悟道，`enlighten_sessions[<skey>]` 仍按会话键分槽（`enlighten-act` 外部命令在锁外执行），互不借用 `verify`。
+- 并发写：POSIX `fcntl.flock`（写排他、只读共享锁），原子写 `os.replace(tmp, path)`（tmp 名含 PID）。
+
+## 十二、观察期与账本文件
 
 - 非 `--ceremonial` 的 `slap` 或 `combo` → `in_probation=true`，`unresolved_slaps` 加上巴掌数，`laziness_streak` 加 1。
 - `--ceremonial` 的 `slap` 或 `combo` → 只加 `slaps_total`，事件带 `ceremonial: true`，不动观察期和 `laziness_streak`。
 - 观察期内行为：① 汇报完成必附本次真实验证命令与结果；② 严格贴合需求边界不乱改无关文件；③ 不主动邀功、不闲聊凑字。
-- 解除条件：`reward` 成功自动解除并清零 `unresolved_slaps` 与 `laziness_streak`；或 `pardon` 直接解除清零（不加花）。
+- 解除条件：观察期内**用户亲授** `reward --source user` 成功解除并清零 `unresolved_slaps` 与 `laziness_streak`；或用户明确下令 `pardon` 直接解除清零（不加花）。自评花观察期内不能解，模型不得自调 `pardon`。
 
-账本文件默认位置：`--file` > 环境变量 `DABI_DOU_STATE` > 环境变量 `DABI_DOU_HOME/ledger.json` > `~/.dabi-dou/ledger.json`。默认按 git 根（无 `.git` 则当前目录绝对路径）分桶；`--cwd`、`--scope` 可指定。只读 `status` 在账本不存在时不创建任何目录或锁文件。
+账本文件默认位置：`--file` > 环境变量 `DABI_DOU_STATE` > 环境变量 `DABI_DOU_HOME/ledger.json` > `~/.dabi-dou/ledger.json`。默认按会话分桶（`session:<session_id>`）；`--session-id`、`--scope`、`--project-scope`、`--cwd` 可显式指定共享组或项目桶。只读 `status` 在账本不存在时不创建任何目录或锁文件。
 
 常用命令速查：
 

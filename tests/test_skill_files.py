@@ -154,6 +154,20 @@ class SkillFilesTest(unittest.TestCase):
         slap_txt = (ROOT / "big-slap/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("AskUserQuestion", slap_txt)
 
+    def test_session_isolation_default_documented_consistently(self):
+        for rel in ("SKILL.md", "big-slap/SKILL.md", "little-red-flower/SKILL.md", "references/rubric.md", "README.md"):
+            txt = (ROOT / rel).read_text(encoding="utf-8")
+            with self.subTest(file=rel):
+                self.assertNotIn("默认全局共享", txt)
+                self.assertNotIn("默认一本全局总账", txt)
+                self.assertIn("session:<session_id>", txt)
+        ledger_src = (ROOT / "scripts" / "ledger.py").read_text(encoding="utf-8")
+        self.assertIn('f"session:{sk}"', ledger_src)
+        # Ensure auto-merge flag is no longer referenced in active scope loader
+        prep_start = ledger_src.index("def prepare_scope_state(")
+        prep_end = ledger_src.index("def load_state(", prep_start)
+        self.assertNotIn("merge_project_states", ledger_src[prep_start:prep_end])
+
 
 if __name__ == "__main__":
     unittest.main()

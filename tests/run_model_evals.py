@@ -348,6 +348,9 @@ def run_one_case(
             env.pop(k, None)
         env["HOME"] = str(case_home)
         env["DABI_DOU_HOME"] = str(case_home / "dabi-home")
+        # Pin session scope so model Bash and runner status/pre_ledger hit the exact same session bucket.
+        session_tag = f"eval-session-{cid}"
+        env["DABI_DOU_SESSION"] = session_tag
         env["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"] = str(pfile)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
 
@@ -355,7 +358,7 @@ def run_one_case(
         ledger_script = work / ".zcode" / "skills" / "dabi-dou" / "scripts" / "ledger.py"
         for pre_args in case.get("pre_ledger", []):
             proc = subprocess.run(
-                [sys.executable, str(ledger_script), *[str(a) for a in pre_args]],
+                [sys.executable, str(ledger_script), *[str(a) for a in pre_args], "--session-id", session_tag],
                 cwd=str(work),
                 env=env,
                 capture_output=True,
@@ -446,7 +449,7 @@ def run_one_case(
 
             # 7. Ledger status + full events
             st_proc = subprocess.run(
-                [sys.executable, str(ledger_script), "status", "--json"],
+                [sys.executable, str(ledger_script), "status", "--session-id", session_tag, "--json"],
                 cwd=str(work),
                 env=env,
                 capture_output=True,
