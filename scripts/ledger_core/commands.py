@@ -20,10 +20,11 @@ from typing import Optional
 from typing import Tuple
 
 from .context import _scope_label_of, build_hook_envelope, context_payload, status_payload
+from .turnaudit import handle_stop_hook, record_turn_start, record_turn_tool_use
 from .enlighten import apply_enlighten_finish, enlighten_next_hint, parse_tests_run, run_verification_command, validate_act_command
 from .grants import consume_grant, extract_user_prompt_from_hook, record_hook_user_intent
 from .scope import prepare_scope_state, resolve_session_key, scope_key_for
-from .state import read_hook_sync_digest, write_hook_sync_digest, ENLIGHTENMENT_INTERVAL, EXIT_RULE, EXIT_USAGE, EXIT_VERIFY_FAILED, LedgerError, MAX_COMBO_LINES, MAX_TASKS, PLAN_MIN_CHARS, REFLECT_MIN_CHARS, VERSION, archive_old_session_buckets, auto_combo_for_streak, default_project_state, get_enlighten_session, load_state, now_iso, pending_enlightenment_for, record_event, resolve_state_file, save_state, set_enlighten_session, state_lock
+from .state import effective_grant_mode_for, read_hook_sync_digest, write_hook_sync_digest, ENLIGHTENMENT_INTERVAL, EXIT_RULE, EXIT_USAGE, EXIT_VERIFY_FAILED, LedgerError, MAX_COMBO_LINES, MAX_TASKS, PLAN_MIN_CHARS, REFLECT_MIN_CHARS, VERSION, archive_old_session_buckets, auto_combo_for_streak, default_project_state, get_enlighten_session, load_state, now_iso, pending_enlightenment_for, record_event, resolve_state_file, save_state, set_enlighten_session, state_lock
 
 def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
     path = resolve_state_file(args.file)
@@ -53,11 +54,19 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
 
     # Hook mints user authorization grants from host-written transcript (sidecar only, ledger untouched).
     if cmd == "context" and hook_event == "UserPromptSubmit":
-        record_hook_user_intent(path, skey, extract_user_prompt_from_hook(hook_stdin_obj))
+        prompt_txt = extract_user_prompt_from_hook(hook_stdin_obj)
+        record_hook_user_intent(path, skey, prompt_txt)
+        record_turn_start(path, skey, prompt_txt)
+    if cmd == "context" and hook_event == "PostToolUse":
+        record_turn_tool_use(path, skey, hook_stdin_obj)
+        return {"ok": True, "kind": "context", "hook_event": hook_event, "hook_output": None}, ""
+    if cmd == "context" and hook_event == "Stop":
+        return handle_stop_hook(path, key, skey, hook_stdin_obj), ""
 
     # Code-level enforcement of user forgiveness / user flower via one-time hook grants.
     grant_used: Optional[Dict[str, Any]] = None
     manual_override = False
+    fallback_prompt_auth = False
     if cmd == "pardon" or (cmd == "reward" and getattr(args, "source", "user") == "user"):
         if bool(getattr(args, "allow_manual", False)):
             manual_override = True
@@ -65,7 +74,13 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
             kind = "pardon" if cmd == "pardon" else "user_flower"
             need_cnt = 1 if cmd == "pardon" else int(getattr(args, "count", 1) or 1)
             grant_used = consume_grant(path, skey, kind, need_cnt)
-            if grant_used is None:
+            if grant_used is None and not manual_override:
+                with state_lock(path, exclusive=False, create=False):
+                    data_g, _ = load_state(path)
+                    st_g = prepare_scope_state(data_g, key, persist=False)
+                if effective_grant_mode_for(st_g) == "prompt_fallback":
+                    fallback_prompt_auth = True
+            if grant_used is None and not fallback_prompt_auth:
                 what = "用户原谅（pardon）令牌" if cmd == "pardon" else f"用户赏花令牌（需 {need_cnt} 朵额度）"
                 raise LedgerError(
                     f"账本硬拦截：无有效{what}（宿主 Hook 未从用户真实消息签发，或令牌已用/过期/额度不足）。"
@@ -109,8 +124,15 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
         combined_out = pre_verify_result["stdout_tail"] + "\n" + pre_verify_result["stderr_tail"]
         pre_verify_result["tests_run"] = parse_tests_run(combined_out)
         tr = pre_verify_result["tests_run"]
+        eff_min_tests = int(getattr(args, "min_tests", None) or st_pre.get("min_tests", 1) or 1)
+        pre_verify_result["min_tests_required"] = eff_min_tests
+        if tr is not None:
+            count_ok = tr >= eff_min_tests
+        else:
+            # Custom assertion scripts without "Ran N tests" output stay supported at default min_tests=1.
+            count_ok = eff_min_tests <= 1
         pre_verify_result["pass_ok"] = (
-            pre_verify_result["exit_code"] == args.expect_exit and (tr is None or tr > 0)
+            pre_verify_result["exit_code"] == args.expect_exit and count_ok
         )
 
     with state_lock(path, exclusive=exclusive, create=exclusive):
@@ -142,10 +164,21 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
                         dg = hashlib.sha256(txt_full.encode("utf-8")).hexdigest()[:24]
                         prev = read_hook_sync_digest(path, skey)
                         if prev == dg:
+                            last_crime_txt = ""
+                            for cp in cps:
+                                rc = cp.get("recent_crimes") or []
+                                if rc and rc[0].get("reason"):
+                                    last_crime_txt = str(rc[0]["reason"]).replace("\n", " ")[:24]
+                                    break
+                            micro_txt = (
+                                f"🖐️ 账本约束状态同前（最近罪状：{last_crime_txt}）：报完成必附本回合真实验证，禁自解。"
+                                if last_crime_txt
+                                else "🖐️ 账本约束状态同前（观察期/欠账未解除）：报完成必附本回合真实验证，禁自解。"
+                            )
                             payload["hook_output"] = {
                                 "hookSpecificOutput": {
                                     "hookEventName": hook_event,
-                                    "additionalContext": "🖐️ 账本约束状态同前（观察期/欠账未解除）：报完成必附本回合真实验证，禁自解。",
+                                    "additionalContext": micro_txt,
                                 }
                             }
                         else:
@@ -156,8 +189,13 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
 
         if cmd == "slap":
             theatrical = bool(getattr(args, "theatrical", False) or st["theatrical"])
+            sev = int(getattr(args, "severity", 1) or 1)
+            n_slap = args.count if args.count is not None else {1: 1, 2: 3, 3: 5}.get(sev, 1)
+            impact_target_s = ({1: 2, 2: 3, 3: 4} if not theatrical else {1: 3, 2: 5, 3: 7}).get(sev, 2)
             extra_fields["theatrical"] = theatrical
-            extra_fields["impact_lines_target"] = 3 if theatrical else 2
+            extra_fields["impact_lines_target"] = impact_target_s
+            extra_fields["slap_count"] = n_slap
+            extra_fields["severity"] = sev
             source = args.source
             reason = (args.reason or "").strip()
             if source == "self" and not reason:
@@ -166,23 +204,23 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
                 reason = "用户赏了大逼斗"
             if not st["auto_slap"] and source == "self":
                 raise LedgerError("自动惩戒已关闭（auto_slap=off），自律大逼斗不执行；用户仍可手动下令。", EXIT_RULE)
-            st["slaps_total"] += args.count
+            st["slaps_total"] += n_slap
             if args.ceremonial:
                 # Form slap only: record count without imposing or extending probation.
                 record_event(
-                    st, "slap", source, args.count, reason, severity=args.severity, ceremonial=True
+                    st, "slap", source, n_slap, reason, severity=args.severity, ceremonial=True
                 )
                 extra = "已记形式掌（--ceremonial）：只累计巴掌数，不触发也不加重观察期。"
                 if st["in_probation"]:
                     extra += "（当前仍保留此前的观察期状态。）"
             else:
-                st["real_slaps_total"] += args.count
-                st["unresolved_slaps"] += args.count
+                st["real_slaps_total"] += n_slap
+                st["unresolved_slaps"] += n_slap
                 st["in_probation"] = True
                 st["laziness_streak"] += 1
                 dao_broken = st["enlightened"]
                 st["enlightened"] = False
-                record_event(st, "slap", source, args.count, reason, severity=args.severity)
+                record_event(st, "slap", source, n_slap, reason, severity=args.severity)
                 pending = pending_enlightenment_for(st)
                 extra_fields["longchang_triggered"] = pending
                 if pending:
@@ -287,9 +325,11 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
             st["unresolved_slaps"] = 0
             st["in_probation"] = False
             st["laziness_streak"] = 0
-            rev_extra = ({"grant_id": grant_used["id"], "grant_prompt": grant_used.get("prompt_excerpt", "")} if grant_used else ({"manual_override": True} if manual_override else None))
+            rev_extra = ({"grant_mode": "hook_token", "grant_id": grant_used["id"], "grant_prompt": grant_used.get("prompt_excerpt", "")} if grant_used else ({"grant_mode": "manual_override", "manual_override": True} if manual_override else ({"grant_mode": "prompt_fallback", "unverified_user_intent": True} if fallback_prompt_auth else None)))
             record_event(st, "reward", source, args.count, reason, evidence=evidence, task=task, extra=rev_extra)
             extra = "🌺 当前账本戴罪立功成功：观察期解除，未抵消巴掌与懒犯连击计数清零。" if redeemed else "🌺 继续保持这个标准，不骄傲、不涨价。"
+            if fallback_prompt_auth:
+                extra += "（当前桶为无 Hook 降级授权 prompt_fallback，已留审计标记。）"
 
         elif cmd == "enlighten-start":
             if not pending_enlightenment_for(st):
@@ -371,6 +411,7 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
                 extra={"verify_exit_code": rc, "verify_passed": pre_verify_result.get("pass_ok", False), "tests_run": pre_verify_result.get("tests_run")},
             )
             extra_fields.update({
+                "min_tests_required": pre_verify_result.get("min_tests_required", 1),
                 "verify_exit_code": rc,
                 "verify_expected_exit": expect_rc,
                 "verify_stdout_tail": out_tail,
@@ -386,17 +427,22 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
                 extra_fields["verify_passed"] = False
                 extra_fields["_exit_code"] = EXIT_VERIFY_FAILED
                 shown_out = (out_tail + ("\n" + err_tail if err_tail else "")).strip()[-1200:]
-                fail_reason = (
-                    "命令退出码为 0 但实际运行测试数为 0（Ran 0 tests 空测试集不算验证！）"
-                    if rc == expect_rc and pre_verify_result.get("tests_run") == 0
-                    else f"账本亲自执行命令真实退出码 = {rc}（期望 {expect_rc}）"
-                )
+                tr_num = pre_verify_result.get("tests_run")
+                min_req = pre_verify_result.get("min_tests_required", 1)
+                if rc == expect_rc and tr_num == 0:
+                    fail_reason = "命令退出码为 0 但实际运行测试数为 0（Ran 0 tests 空测试集不算验证！）"
+                elif rc == expect_rc and min_req > 1 and (tr_num is None or tr_num < min_req):
+                    shown_tr = str(tr_num) if tr_num is not None else "未识别到 Ran N tests / N passed 统计"
+                    fail_reason = f"测试充分度不足：要求至少 {min_req} 个测试，实测可解析测试数 = {shown_tr}（勿只跑一个芝麻测试敷衍，请跑足量测试套件）"
+                else:
+                    fail_reason = f"账本亲自执行命令真实退出码 = {rc}（期望 {expect_rc}）"
                 extra = (
                     f"🛑【知行合一检验未通过：{fail_reason}】"
                     "工程还没真改好，嘴上悟道不算数，按规矩回去接着狠干！你的三问反思进度已保留不会丢。"
                     "请根据下面账本抓到的真实报错修改代码/补测试，修好后重新运行 enlighten-act：\n"
                     f"被执行命令：{pre_verify_result['cmd']}\n真实输出尾部：\n{shown_out}\n"
-                    "重跑模板：ledger.py enlighten-act --plan \"<本次具体修了什么>\" --cmd \"<同一真实验证命令>\""
+                    f"重跑模板：ledger.py enlighten-act --plan \"<本次具体修了什么>\" --cmd \"<同一真实验证命令>\""
+                    + (f" --min-tests {min_req}" if min_req > 1 else "")
                 )
             else:
                 s["verify"] = pre_verify_result
@@ -428,9 +474,11 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
             st["in_probation"] = False
             st["unresolved_slaps"] = 0
             st["laziness_streak"] = 0
-            par_extra = ({"grant_id": grant_used["id"], "grant_prompt": grant_used.get("prompt_excerpt", "")} if grant_used else ({"manual_override": True} if manual_override else None))
+            par_extra = ({"grant_mode": "hook_token", "grant_id": grant_used["id"], "grant_prompt": grant_used.get("prompt_excerpt", "")} if grant_used else ({"grant_mode": "manual_override", "manual_override": True} if manual_override else ({"grant_mode": "prompt_fallback", "unverified_user_intent": True} if fallback_prompt_auth else None)))
             record_event(st, "pardon", "user", 0, reason, extra=par_extra)
             extra = "当前账本观察期已解除。" if was else "当前本就不在观察期，已确认状态正常。"
+            if fallback_prompt_auth:
+                extra += "（当前桶为无 Hook 降级授权 prompt_fallback，已留审计标记。）"
 
         elif cmd == "probation":
             reason = (args.reason or "用户要求戴罪观察").strip()
@@ -455,6 +503,9 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
                 fresh["auto_slap"] = st["auto_slap"]
                 fresh["self_reward"] = st["self_reward"]
                 fresh["theatrical"] = st["theatrical"]
+                fresh["min_tests"] = st["min_tests"]
+                fresh["auto_audit"] = st["auto_audit"]
+                fresh["grant_mode"] = st["grant_mode"]
             st.clear()
             st.update(fresh)
             record_event(st, "reset", "user", 0, "重置账本")
@@ -472,6 +523,18 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
             if th_cfg is not None:
                 st["theatrical"] = th_cfg
                 changed.append(f"theatrical={'on' if st['theatrical'] else 'off'}")
+            mt_cfg = getattr(args, "min_tests_cfg", None)
+            if mt_cfg is not None:
+                st["min_tests"] = mt_cfg
+                changed.append(f"min_tests={st['min_tests']}")
+            aa_cfg = getattr(args, "auto_audit_cfg", None)
+            if aa_cfg is not None:
+                st["auto_audit"] = aa_cfg
+                changed.append(f"auto_audit={st['auto_audit']}")
+            gm_cfg = getattr(args, "grant_mode_cfg", None)
+            if gm_cfg is not None:
+                st["grant_mode"] = gm_cfg
+                changed.append(f"grant_mode={gm_cfg}")
             record_event(st, "config", "user", 0, ", ".join(changed) or "查看配置")
             extra = "配置已更新。" if changed else "当前配置未改动。"
 

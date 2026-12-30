@@ -18,7 +18,7 @@ from typing import List
 from typing import Optional
 
 from .enlighten import enlighten_next_hint, enlighten_stage_label
-from .state import DEFAULT_SESSION_KEY, ENLIGHTENMENT_INTERVAL, GLOBAL_SCOPE_KEY, auto_combo_for_streak, get_enlighten_session, pending_enlightenment_for
+from .state import DEFAULT_SESSION_KEY, ENLIGHTENMENT_INTERVAL, GLOBAL_SCOPE_KEY, auto_combo_for_streak, effective_grant_mode_for, get_enlighten_session, pending_enlightenment_for
 
 def recent_crimes_for(st: Dict[str, Any], limit: int = 5) -> List[Dict[str, Any]]:
     crimes = [
@@ -95,6 +95,11 @@ def status_payload(
         "next_auto_combo": auto_combo_for_streak(st["laziness_streak"]),
         "auto_slap": st["auto_slap"],
         "theatrical": st["theatrical"],
+        "min_tests": st["min_tests"],
+        "auto_audit": st["auto_audit"],
+        "auto_audit_count": st["auto_audit_count"],
+        "grant_mode": st["grant_mode"],
+        "effective_grant_mode": effective_grant_mode_for(st),
         "self_reward": st["self_reward"],
         "self_reward_tasks": list(st["self_reward_tasks"]),
         "recent_events": list(st["events"][-5:]),
@@ -155,6 +160,7 @@ def emit(payload: Dict[str, Any], as_json: bool, extra_text: str = "") -> None:
             f"[账本回执] 掌{payload.get('slaps_total')} 花{payload.get('flowers_total')}"
             f" 观察期={'是' if payload.get('in_probation') else '否'} 连懒{payload.get('laziness_streak')}"
             f" 受击行{payload.get('impact_lines_target', '-')} 桶={short_sc}"
+            + (" 授权=prompt降级" if payload.get("effective_grant_mode") == "prompt_fallback" else "")
         )
         if extra_text:
             lines = [ln for ln in extra_text.splitlines() if ln.strip()]

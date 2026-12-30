@@ -58,6 +58,7 @@ class InstallTestCase(unittest.TestCase):
             self.assertTrue((d / "scripts" / "ledger_core" / "grants.py").is_file())
             self.assertTrue(os.access(d / "scripts" / "ledger.py", os.X_OK))
             self.assertTrue((d / "references" / "rubric.md").is_file())
+            self.assertTrue((d / "scripts" / "ledger_core" / "turnaudit.py").is_file())
             self.assertTrue((d / "references" / "longchang.md").is_file())
             self.assertEqual(
                 (d / "references" / "longchang.md").read_bytes(),
@@ -215,6 +216,8 @@ class InstallTestCase(unittest.TestCase):
         self.assertFalse(after["hooks"]["enabled"], "prior enabled=False must be restored")
         self.assertNotIn("UserPromptSubmit", after["hooks"]["events"])
         self.assertNotIn("SessionStart", after["hooks"]["events"])
+        self.assertNotIn("PostToolUse", after["hooks"]["events"])
+        self.assertNotIn("Stop", after["hooks"]["events"])
         self.assertEqual(len(after["hooks"]["events"]["PreToolUse"]), 1)
         self.assertFalse((self.skills_root / "dabi-dou").exists())
 
@@ -233,6 +236,10 @@ class InstallTestCase(unittest.TestCase):
         self.assertTrue(cfg["hooks"]["enabled"])
         self.assertIn("UserPromptSubmit", cfg["hooks"]["events"])
         self.assertIn("SessionStart", cfg["hooks"]["events"])
+        self.assertIn("Stop", cfg["hooks"]["events"])
+        self.assertIn("PostToolUse", cfg["hooks"]["events"])
+        ptu_groups = [g for g in cfg["hooks"]["events"]["PostToolUse"] if any("ledger.py" in str(a) for a in g["hooks"][0].get("args", []))]
+        self.assertTrue(ptu_groups and ptu_groups[0].get("matcher") == "Bash|Edit|Write|MultiEdit")
 
         # 3) Uninstall removes dabidou hooks and cleans created config.
         self.run_install(["--root", str(self.skills_root), "--platform", "zcode", "--config-file", str(cfg_path), "--uninstall"])

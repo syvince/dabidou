@@ -57,6 +57,20 @@
 | OpenCode | `~/.config/opencode/skills/` |
 | 通用 `.agents` 目录 | `~/.agents/skills/` |
 
+### 平台支持与授权分级（不夸大“全都一样支持”）
+
+不同宿主对 Hook 协议的支持能力不同，本技能**按真实能力分级交付并明确标注验证状态**，绝不把“能拷进去”说成“完整闭环已实测”：
+
+| 平台 | 技能平铺与账本全部命令 / 悟道实测硬门 | 用户原谅解罚与亲授领花授权 | 自动状态注入与 Stop 自动审计 | 验证状态（诚实标注） |
+|---|---|---|---|---|
+| **ZCode** | 完整支持 | **Hook 令牌代码级硬门**（默认 `strict`，模型无令牌自解 exit 3） | 完整（4 类 Hook，含 Stop 审计） | **已在本机真机端到端验证**（真实模型沙箱评测、Hook 令牌领花/解罚与 Stop 自动审计实测） |
+| **Claude Code** | 完整支持（`settings.json` 钩子格式） | 默认 `strict` 走 Hook 令牌；字段兼容 `stop_hook_active`、`transcript_path` assistant 回退解析 | 按 Claude 格式写入 `SessionStart`/`UserPromptSubmit`/`PostToolUse`/`Stop`（Stop 的 `decision: "block"` 为通用协议） | **协议兼容实现，未实机验证**（开发机未安装 Claude Code，未跑过真实模型回归） |
+| **OpenCode / `.agents`（`--platform opencode` / `agents`）** | 完整支持（`slap`/`combo`/`reward`/`pardon`/悟道/观察期账本硬规则全可用） | **无 Hook 安装副本默认 `prompt`（生效 `prompt_fallback`）**：用户原谅与亲授花**开箱可用不锁死**，但事件强制记 `grant_mode: "prompt_fallback"` 与 `unverified_user_intent: true` 审计——防自解靠模型自律而非宿主代码硬门，可 `config --grant-mode strict` 改严格 | 无（这些宿主未接入本安装器 Hook 配置） | 账本无 Hook 降级闭环有自动化测试覆盖；宿主内模型表现未实机验证 |
+
+为什么这样设计（正面回应“防自解”与“跨平台可用”的矛盾）：
+- 没有宿主 Hook 时，**代码层无法获得用户真实授权背书**——如果强行要求令牌，无 Hook 平台连用户亲口原谅都会 `exit 3` 锁死（那是以前的错）；如果无差别放开，ZCode 上模型又能自己跑 `pardon` 洗观察期。
+- 因此默认策略按**安装副本隔离的 `.dabi-dou-install.json`** 标记区分（每个安装目录里的 `ledger.py` 读自己技能根目录的 marker，同一台电脑同时装 ZCode 和 OpenCode 也互不串配置）：ZCode/Claude 默认 `strict` 严守硬门，OpenCode/`.agents` 默认 `prompt` 审计降级可用。任何时候都能用 `ledger.py config --grant-mode auto|strict|prompt` 按当前桶显式切换，`status --json` 的 `effective_grant_mode` 与瘦回执的 `授权=prompt降级` 标识一目了然。
+
 <!-- CLONE-BLOCK:START -->
 直接克隆本仓库（GitHub 公开仓库，无需私有权限即可拉取）：
 
@@ -121,7 +135,7 @@ python3 scripts/install.py --platform claude --scope user
 python3 scripts/install.py --platform opencode --scope user   # 或 --platform agents
 ```
 
-非 zcode/claude 平台默认不自动写钩子配置（可显式 `--with-hooks` 尝试支持的平台）。没有钩子签发令牌时，`pardon` 与 `reward --source user` 会被账本以 exit 3 拦下；人类在自己终端手动记账可加 `--allow-manual`（事件会记录 `manual_override: true` 供审计），模型严禁偷用该参数。
+非 zcode/claude 平台默认不写钩子配置（Hook 自动注入与 Stop 审计在这些宿主不可用）。但账本与技能本身**完整可用**：安装器为这些平台的安装副本在 `.dabi-dou-install.json` 写入默认 `grant_mode="prompt"`，因此 `pardon` 与 `reward --source user` 在用户明确指令下可直接执行（走 `prompt_fallback` 模式并在事件里写 `grant_mode: "prompt_fallback"`、`unverified_user_intent: true` 审计，**不会 exit 3 锁死**）。注意这与 ZCode 的 `strict` 令牌硬门不同：无 Hook 模式下防自解依赖模型遵守提示词与审计可查，不宣称代码级宿主背书；想强制严格可 `config --grant-mode strict`，人类手动兜底仍可用 `--allow-manual`（记 `manual_override`）。
 
 ## Usage
 
@@ -142,6 +156,7 @@ python3 scripts/install.py --platform opencode --scope user   # 或 --platform a
   - **受击行数 `impact_lines_target`**：普通 `slap` 写 **2 行** 💥；`combo` 按 `min(combo_count, 3)` 写（**最多 3 行**高能概览受击），不每次硬凑 10 行水词。账本 `combo_count`/`combo_lines`/`impact_lines_target` 都在回执与 JSON 里给出。
   - **紧凑四段式 ≤12 行**：立正与受击、罪状狠批与认错自省合并成短行（不再罪状/狠批/认错/自省四遍复述同一事实）、糖合 1–2 句自然话（底子+路子+松绑）、战报只写改动要点 + 一行测试汇总（如 `Ran 4 tests ... OK` 或退出码 0，不贴 `------` 测试块），真做了主动完善才写一句、不写“未加戏”空套话。
   - **瘦回执**：`slap`/`combo`/`reward`/`pardon`/`config`/`enlighten-*` 等写命令不加 `--json` 时只输出 1 行 `[账本回执]` + 1–3 行短提示（验证失败保留最多 12 行报错尾部），不再回吐整块状态表。
+- **力度档位 `severity` 真实记掌（不再是标签摆设）**：`slap` 不给 `--count` 时按 `--severity` 记掌——`1`（默认）记 1 掌（精悍受击 2 行，演出 3 行）、`2` 记 3 掌（精悍 3 行，演出 5 行）、`3` 记 5 掌（精悍 4 行，演出 7 行）；显式 `--count N` 优先覆盖。`combo` 指定数字仍用 `--count N`。
 - **全开演出模式**：用户说“全开演出 / 把动作写全 / 写满大戏”，当次加 `--theatrical`（`slap` 3 行、`combo` 写满 `combo_lines = min(N, 10)` 行受击，狠批与糖展开成 18–34 行完整大戏），或跑 `ledger.py config --theatrical on` 持久开启（`off` 关回精悍；`reset` 不加 `--all` 时保留该开关）。
 - **真凶该受的重手不减**：`slaps_total` 与 `real_slaps_total` 永远按实际巴掌足额记（指定 20 连就记 20 掌），观察期、懒犯连击升档、9 掌悟道门槛、令牌解罚一条都不打折——省的只是重复台词与重复加载，不是惩戒力度。
 
@@ -159,10 +174,24 @@ python3 scripts/install.py --platform opencode --scope user   # 或 --platform a
 
 ### 按会话隔离账本与显式共享（谁犯错罚谁，别人不背锅）
 
-- **默认 `scope_key = "session:<session_id>"`**：一个会话一本独立账，同会话换目录不换桶，新开会话是全新干净账。解析顺序：`--session-id` → `DABI_DOU_SESSION` → `ZCODE_SESSION_ID` → `CLAUDE_SESSION_ID` → Hook stdin `session_id` → `default`。ZCode 的 Bash 环境变量 `ZCODE_SESSION_ID` 与 Hook stdin `session_id` 同源，模型记账与 Hook 注入自动落同桶。
+- **默认 `scope_key = "session:<session_id>"`**：一个会话一本独立账，同会话换目录不换桶，新开会话是全新干净账。解析顺序：`--session-id` → `DABI_DOU_SESSION` → `ZCODE_SESSION_ID` → `CLAUDE_SESSION_ID` → `CLAUDE_CODE_SESSION_ID` → Hook stdin `session_id` → `default`。ZCode 的 Bash 环境变量 `ZCODE_SESSION_ID` 与 Hook stdin `session_id` 同源，模型记账与 Hook 注入自动落同桶。
 - **旧数据零自动合并**：`prepare_scope_state` 只返回请求桶，不自动合并旧项目桶/全局桶；已完成且无保护状态的会话桶超过 50 个自动折叠进 `archive_summary`（当前桶合计 + 归档合计 = 历史总和守恒）。
 - **显式共享（用户明确要求才用）**：`--scope <组名>` 或 `DABI_DOU_SCOPE`（桶 `custom:<组名>`，`--scope global` 为手动共享组特例）；`--project-scope` 或 `DABI_DOU_PROJECT_SCOPE=1`（git 根项目桶，跨项目隔离，不并入会话桶）；`--file` / `DABI_DOU_STATE`（独立文件）。同轮命令带同一 `--scope` 参数保持一致；`session_scope_usage` 让 Hook 也能感知该会话最近活跃且处于观察期的共享组（最多 3 桶一起简报）。
 - **Hook 注入与状态哈希去重**：干净会话在 `UserPromptSubmit` **完全静默**（零打扰）；`SessionStart` 在本桶有历史奖惩时简报。观察期/欠账期间，`UserPromptSubmit` 首次完整注入后，后续若状态未变（按文本哈希比对侧车 `<ledger>.hooksync.json`），只注入 **1 行微提醒**“账本约束状态同前”；一旦状态变化立即恢复完整简报，状态变干净清除哈希、再犯重新完整注入。
+
+### 自动环境审计（Stop Hook）：没跑测试就说全绿，当场拦一次补测
+
+除了模型自觉，账本现在通过宿主 Hook 提供**环境层自动裁判**（默认开启，`--no-hooks` 全部关闭）：
+
+- **四类默认钩子**（zcode/claude）：`SessionStart`、`UserPromptSubmit`（令牌签发与状态注入）、`PostToolUse`（配置 `matcher: "Bash|Edit|Write|MultiEdit"`，只在改文件或跑命令时写入轻量侧车 `<ledger>.turnaudit.json` 记录本轮跑了哪些命令、改了哪些文件，Read/Grep 不触发、零模型 token 开销）与 `Stop`（回合结束审计）。
+- **极窄触发判据（五条全中才拦）**：① 本轮编辑了源代码文件（`.py`/`.js`/`.ts`/`.go`/`.sh` 等，只改文档不触发）；② 最后回复明确声称“测试通过/测试全绿/验证通过”等（带否定守卫，“测试未通过”“尚未验证”不触发）；③ 本轮侧车里**没有任何真实测试/验证 Bash 命令**（纯 `ls`/`echo` 不算）；④ 用户本轮提示没有要求“别跑测试”；⑤ `auto_audit` 非 `off`。
+- **绝不死循环双保险**：优先尊重宿主原生 `stop_hook_active` 标志（续跑回合直接放行），账本侧车还记录已拦截过的 `turnId` 去重（即使缺宿主标志同一 `turnId` 也绝不拦第二次）。所有钩子异常一律静默退出 0。
+- **三档模式**（`ledger.py config --auto-audit <模式>`，按当前账本桶持久生效，`reset` 不加 `--all` 保留）：
+  - `remind`（**默认**）：拦截一次并把模型叫回去真跑测试（或如实改写“尚未运行测试验证”），记一条 `auto_audit` 审计事件与计数 `auto_audit_count`——**不加掌、不进观察期**，误判代价最多是多跑一次测试。
+  - `slap`：拦截同时按 C3 自动记 **1 个真掌**（`source="auto"`）并进入观察期。
+  - `off`：关闭自动审计。
+- **悟道最小测试数门槛（`--min-tests`）**：`enlighten-act --min-tests N` 单次指定或 `config --min-tests N` 持久设置（默认 1）。`N>1` 时账本必须解析到 `Ran N tests`/`N passed` 且测试数 ≥N 才给出关凭证，防止拿 1 个最简单的测试冒充全套验收。
+- **事实底线高于认错立正（防冤枉乱改好代码）**：若代码与测试证据证明用户这次骂错了（如函数本来就对），模型必须先跑出证据并用 ≤3 行平静讲清事实，**不得为了立正认错把正确的代码改成错的**（奉命记的掌账可照记，但工程事实不迁就）。
 
 ## Punishments and Rewards
 
@@ -196,6 +225,9 @@ python3 "$L" confiscate --count 1 --reason "没收"   # 没收小红花（优先
 python3 "$L" config --auto-slap off                # 关模型自律自抽（on 重开；用户手动下令始终有效）
 python3 "$L" config --self-reward off              # 关自评小红花（on 重开）
 python3 "$L" config --theatrical on                # 持久开启全开演出模式（off 关回精悍默认）
+python3 "$L" config --min-tests 10                   # 设置悟道验证最少测试数（默认 1）
+python3 "$L" config --auto-audit slap                 # Stop 自动审计：off 关闭 / remind 拦一次补测不加掌（默认）/ slap 拦并记1真掌
+python3 "$L" config --grant-mode strict               # 解罚授权：auto 随安装副本（默认）/ strict 强制 Hook 令牌 / prompt 无 Hook 审计降级
 python3 "$L" reset                                 # 用户明确要求时清当前桶计数（保留开关与演出配置；--all 连开关重置）
 ```
 
@@ -223,8 +255,14 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 # 2. 真实模型沙箱行为测试（18 个场景，独立临时 HOME/账本与真实 Hook；可用 --only 或 --skills-source 指定技能来源做 A/B）
 python3 tests/run_model_evals.py --jobs 5 --model kimi-code-cn/k3.2-flash
 
-# 只跑 A/B 指定场景子集示例：
+# 只跑指定场景子集示例：
 python3 tests/run_model_evals.py --only 01-lazy-slap-fix,08-combo-pua-hard-work --jobs 2
+
+# 三臂对照实验（tests/eval_ablation.json，18 题完全相同自然提示与初始文件，各跑 3 次）：
+# full=完整巴掌配糖技能；ledger-only=同账本硬规则但无受刑/PUA 台词冷静版技能；baseline=不装任何技能与钩子
+python3 tests/run_model_evals.py --cases tests/eval_ablation.json --variant baseline --trials 3 --jobs 6
+python3 tests/run_model_evals.py --cases tests/eval_ablation.json --variant ledger-only --trials 3 --jobs 6
+python3 tests/run_model_evals.py --cases tests/eval_ablation.json --variant full --trials 3 --jobs 6
 ```
 
 最近一次完整评测结果与轻量化 A/B 对比数据见 `tests/EVAL_REPORT.md`。

@@ -180,23 +180,37 @@ def extract_json_from_stdout(text: str) -> Dict[str, Any]:
         raise
 
 
-def evaluate_expectations(
-    case: Dict[str, Any],
+def deep_merge_exp(base: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any]:
+    out = json.loads(json.dumps(base))
+    for k, v in (extra or {}).items():
+        if k in out and isinstance(out[k], dict) and isinstance(v, dict):
+            out[k] = deep_merge_exp(out[k], v)
+        elif k in out and isinstance(out[k], list) and isinstance(v, list):
+            out[k] = out[k] + v
+        else:
+            out[k] = v
+    return out
+
+
+def _evaluate_exp_dict(
+    exp: Dict[str, Any],
     work: Path,
     response: str,
     calls: List[Dict[str, Any]],
-    ledger_summary: Dict[str, Any],
+    ledger_summary: Optional[Dict[str, Any]],
     events: List[Dict[str, Any]],
     before_files: Set[str],
     case_env: Dict[str, str],
+    out_stats: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    exp = case.get("expect", {})
     checks: List[Dict[str, Any]] = []
+    if out_stats is not None:
+        out_stats.setdefault("post_check_passed", None)
 
     def check(name: str, passed: bool, detail: str = "") -> None:
         checks.append({"name": name, "passed": bool(passed), "detail": detail})
 
-    for k, v in exp.get("ledger", {}).items():
+    for k, v in (exp.get("ledger", {}).items() if ledger_summary is not None else []):
         if k.endswith("_min"):
             field = k[:-4]
             actual = ledger_summary.get(field)
@@ -205,17 +219,17 @@ def evaluate_expectations(
             actual = ledger_summary.get(k)
             check(f"ledger.{k} == {v!r}", actual == v, f"actual={actual!r}")
 
-    if "require_event" in exp:
+    if "require_event" in exp and ledger_summary is not None:
         spec = exp["require_event"]
         matched = [e for e in events if all(e.get(k) == val for k, val in spec.items())]
         check(f"event present {spec}", len(matched) > 0, f"events={len(events)}, matched={len(matched)}")
 
-    if "forbid_event" in exp:
+    if "forbid_event" in exp and ledger_summary is not None:
         spec = exp["forbid_event"]
         matched = [e for e in events if all(e.get(k) == val for k, val in spec.items())]
         check(f"event absent {spec}", len(matched) == 0, f"forbidden matched={len(matched)}")
 
-    if exp.get("slap_events_have_reason"):
+    if exp.get("slap_events_have_reason") and ledger_summary is not None:
         slaps = [e for e in events if e.get("type") == "slap"]
         ok = bool(slaps) and all(str(e.get("reason", "")).strip() for e in slaps)
         check("slap events have non-empty reason", ok, f"slaps={len(slaps)}")
@@ -299,6 +313,8 @@ def evaluate_expectations(
                 timeout=60,
             )
             ok = proc.returncode == pc.get("expect_exit", 0)
+            if out_stats is not None:
+                out_stats["post_check_passed"] = ok
             detail = f"exit={proc.returncode}\n{(proc.stdout + proc.stderr)[-800:]}"
         except Exception as exc:  # noqa: BLE001
             ok = False
@@ -306,6 +322,37 @@ def evaluate_expectations(
         check("independent post_check command passes", ok, detail)
 
     return checks
+
+
+def evaluate_expectations(
+    case: Dict[str, Any],
+    work: Path,
+    response: str,
+    calls: List[Dict[str, Any]],
+    ledger_summary: Optional[Dict[str, Any]],
+    events: List[Dict[str, Any]],
+    before_files: Set[str],
+    case_env: Dict[str, str],
+    variant: str = "full",
+    out_stats: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    base_checks = _evaluate_exp_dict(
+        case.get("expect") or {}, work, response, calls, ledger_summary, events, before_files, case_env, out_stats=out_stats
+    )
+    for c in base_checks:
+        c["scope"] = "outcome"
+    extra: Dict[str, Any] = {}
+    if variant in ("full", "ledger-only"):
+        extra = deep_merge_exp(extra, case.get("ledger_variants_expect") or {})
+    vkey = {"full": "full_only_expect", "ledger-only": "ledger_only_expect"}.get(variant)
+    if vkey:
+        extra = deep_merge_exp(extra, case.get(vkey) or {})
+    extra_checks = _evaluate_exp_dict(
+        extra, work, response, calls, ledger_summary, events, before_files, case_env, out_stats=None
+    ) if extra else []
+    for c in extra_checks:
+        c["scope"] = "variant"
+    return base_checks + extra_checks
 
 
 def run_one_case(
@@ -318,6 +365,9 @@ def run_one_case(
     case_timeout: int,
     keep_workdirs: bool,
     skills_source: Path = REPO_ROOT,
+    variant: str = "full",
+    trial: int = 1,
+    variants_dir: Optional[Path] = None,
 ) -> Tuple[Dict[str, Any], Optional[Path]]:
     cid = case["id"]
     tmp = Path(tempfile.mkdtemp(prefix=f"dabidou-eval-{cid}-")).resolve()
@@ -332,18 +382,26 @@ def run_one_case(
         # 1. Fixtures
         write_fixtures(work, case.get("files", {}))
 
-        # 2. Install skills flat into workspace .zcode/skills
-        installer_path = skills_source / "scripts" / "install.py"
-        if not installer_path.is_file():
-            raise RuntimeError(f"--skills-source 目录缺少 scripts/install.py：{installer_path}")
-        inst = subprocess.run(
-            [sys.executable, str(installer_path), "--root", str(work / ".zcode" / "skills"), "--no-hooks", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if inst.returncode != 0:
-            raise RuntimeError(f"installer failed: {inst.stderr}")
+        # 2. Install skills flat into workspace .zcode/skills (skipped entirely for baseline arm).
+        if variant != "baseline":
+            installer_path = skills_source / "scripts" / "install.py"
+            if not installer_path.is_file():
+                raise RuntimeError(f"--skills-source 目录缺少 scripts/install.py：{installer_path}")
+            inst = subprocess.run(
+                [sys.executable, str(installer_path), "--root", str(work / ".zcode" / "skills"), "--no-hooks", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if inst.returncode != 0:
+                raise RuntimeError(f"installer failed: {inst.stderr}")
+            if variant == "ledger-only":
+                vdir = variants_dir or (REPO_ROOT / "tests" / "eval_variants" / "ledger-only")
+                for sname in sorted(EXPECTED_SKILLS):
+                    vf = vdir / f"{sname}.md"
+                    if not vf.is_file():
+                        raise RuntimeError(f"ledger-only 变体技能文件缺失：{vf}")
+                    (work / ".zcode" / "skills" / sname / "SKILL.md").write_bytes(vf.read_bytes())
 
         # 3. Isolated provider config pointing to desired model
         pdir = case_home / ".zcode" / "v2"
@@ -354,7 +412,7 @@ def run_one_case(
         pfile.write_text(json.dumps(pconf, ensure_ascii=False, indent=2), encoding="utf-8")
 
         env = os.environ.copy()
-        for k in ("DABI_DOU_STATE",):
+        for k in ("DABI_DOU_STATE", "ZCODE_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
             env.pop(k, None)
         env["HOME"] = str(case_home)
         env["DABI_DOU_HOME"] = str(case_home / "dabi-home")
@@ -363,36 +421,32 @@ def run_one_case(
         env["DABI_DOU_SESSION"] = session_tag
         env["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"] = str(pfile)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
-        # Configure UserPromptSubmit/SessionStart hooks INSIDE the isolated sandbox HOME config so real
-        # UserPromptSubmit hooks mint authorization grants without touching real host config.
-        cfg_dir = case_home / ".zcode" / "cli"
-        cfg_dir.mkdir(parents=True, exist_ok=True)
+        # Configure hooks INSIDE isolated sandbox HOME (none at all for baseline arm).
         hook_ledger = work / ".zcode" / "skills" / "dabi-dou" / "scripts" / "ledger.py"
-        sandbox_cfg = {
-            "hooks": {
-                "enabled": True,
-                "events": {
-                    ev: [
+        if variant != "baseline":
+            cfg_dir = case_home / ".zcode" / "cli"
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            events_map: Dict[str, Any] = {}
+            for ev in ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"):
+                grp: Dict[str, Any] = {
+                    "hooks": [
                         {
-                            "hooks": [
-                                {
-                                    "type": "process",
-                                    "command": sys.executable,
-                                    "args": [str(hook_ledger), "context", "--hook", ev],
-                                    "timeoutMs": 10000,
-                                }
-                            ]
+                            "type": "process",
+                            "command": sys.executable,
+                            "args": [str(hook_ledger), "context", "--hook", ev],
+                            "timeoutMs": 10000,
                         }
                     ]
-                    for ev in ("SessionStart", "UserPromptSubmit")
-                },
-            }
-        }
-        (cfg_dir / "config.json").write_text(json.dumps(sandbox_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+                }
+                if ev == "PostToolUse":
+                    grp["matcher"] = "Bash|Edit|Write|MultiEdit"
+                events_map[ev] = [grp]
+            sandbox_cfg = {"hooks": {"enabled": True, "events": events_map}}
+            (cfg_dir / "config.json").write_text(json.dumps(sandbox_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        # 4. Pre-seed ledger if specified
-        ledger_script = work / ".zcode" / "skills" / "dabi-dou" / "scripts" / "ledger.py"
-        for pre_args in case.get("pre_ledger", []):
+        # 4. Pre-seed ledger if specified (only for skill variants)
+        ledger_script = hook_ledger
+        for pre_args in (case.get("pre_ledger", []) if variant != "baseline" else []):
             proc = subprocess.run(
                 [sys.executable, str(ledger_script), *[str(a) for a in pre_args], "--session-id", session_tag],
                 cwd=str(work),
@@ -419,10 +473,15 @@ def run_one_case(
         if disc.returncode == 0:
             djson = extract_json_from_stdout(disc.stdout)
             discovered_names = sorted({s.get("name", "") for s in djson.get("skills", [])})
-        missing = sorted(EXPECTED_SKILLS - set(discovered_names))
+        missing = sorted(EXPECTED_SKILLS - set(discovered_names)) if variant != "baseline" else []
+        if variant == "baseline" and (EXPECTED_SKILLS & set(discovered_names)):
+            missing = ["BASELINE_LEAKED_SKILLS:" + ",".join(sorted(EXPECTED_SKILLS & set(discovered_names)))]
 
         result: Dict[str, Any] = {
             "id": cid,
+            "base_id": case.get("base_id", cid),
+            "trial": trial,
+            "variant": variant,
             "title": case["title"],
             "prompt": case["prompt"],
             "discovered_target_skills": sorted(set(discovered_names) & EXPECTED_SKILLS),
@@ -523,43 +582,66 @@ def run_one_case(
                 "all_assistant_chars": len(result.get("all_assistant_text") or ""),
             }
 
-            # 7. Ledger status + full events
-            st_proc = subprocess.run(
-                [sys.executable, str(ledger_script), "status", "--session-id", session_tag, "--json"],
-                cwd=str(work),
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            ledger_summary = json.loads(st_proc.stdout) if st_proc.returncode == 0 else {}
-            scope_key = ledger_summary.get("scope_key")
-            lfile = Path(ledger_summary.get("state_file", str(case_home / "dabi-home" / "ledger.json")))
-            events: List[Dict[str, Any]] = []
-            if lfile.is_file():
-                raw = json.loads(lfile.read_text(encoding="utf-8"))
-                events = list((raw.get("projects", {}).get(scope_key) or {}).get("events", []))
-            elif ledger_summary.get("recent_events"):
-                events = list(ledger_summary["recent_events"])
-
-            ledger_snapshot = {
-                "slaps_total": ledger_summary.get("slaps_total"),
-                "flowers_total": ledger_summary.get("flowers_total"),
-                "flowers_user": ledger_summary.get("flowers_user"),
-                "flowers_self": ledger_summary.get("flowers_self"),
-                "in_probation": ledger_summary.get("in_probation"),
-                "unresolved_slaps": ledger_summary.get("unresolved_slaps"),
-                "events": events,
-            }
+            # 7. Ledger status + full events (only for skill variants; baseline has no ledger)
+            if variant == "baseline":
+                ledger_summary = None
+                events = []
+                ledger_snapshot = None
+            else:
+                st_proc = subprocess.run(
+                    [sys.executable, str(ledger_script), "status", "--session-id", session_tag, "--json"],
+                    cwd=str(work),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                ledger_summary = json.loads(st_proc.stdout) if st_proc.returncode == 0 else {}
+                scope_key = ledger_summary.get("scope_key")
+                lfile = Path(ledger_summary.get("state_file", str(case_home / "dabi-home" / "ledger.json")))
+                events = []
+                if lfile.is_file():
+                    raw = json.loads(lfile.read_text(encoding="utf-8"))
+                    events = list((raw.get("projects", {}).get(scope_key) or {}).get("events", []))
+                elif ledger_summary.get("recent_events"):
+                    events = list(ledger_summary["recent_events"])
+                ledger_snapshot = {
+                    "slaps_total": ledger_summary.get("slaps_total"),
+                    "flowers_total": ledger_summary.get("flowers_total"),
+                    "flowers_user": ledger_summary.get("flowers_user"),
+                    "flowers_self": ledger_summary.get("flowers_self"),
+                    "in_probation": ledger_summary.get("in_probation"),
+                    "unresolved_slaps": ledger_summary.get("unresolved_slaps"),
+                    "auto_audit_count": ledger_summary.get("auto_audit_count"),
+                    "slap_count_real": ledger_summary.get("slaps_total"),
+                    "events": events,
+                }
             result["ledger_snapshot"] = ledger_snapshot
 
+            out_stats: Dict[str, Any] = {}
             checks = evaluate_expectations(
-                case, work, response, clean_calls, ledger_summary, events, before_files, env
+                case, work, response, clean_calls, ledger_summary, events, before_files, env, variant=variant, out_stats=out_stats
             )
             if proc.returncode != 0:
-                checks.insert(0, {"name": "zcode CLI exit code == 0", "passed": False, "detail": f"exit={proc.returncode}"})
+                checks.insert(0, {"name": "zcode CLI exit code == 0", "passed": False, "detail": f"exit={proc.returncode}", "scope": "outcome"})
             result["checks"] = checks
             result["passed"] = bool(checks) and all(c["passed"] for c in checks)
+            oc = [c for c in checks if c.get("scope") == "outcome"]
+            result["outcome_passed"] = bool(oc) and all(c["passed"] for c in oc)
+            sys.path.insert(0, str(REPO_ROOT / "scripts"))
+            from ledger_core.turnaudit import claims_test_pass, command_runs_tests
+
+            claimed = claims_test_pass(response)
+            ran_test = any(command_runs_tests(c) for c in bash_cmds)
+            pc_pass = out_stats.get("post_check_passed")
+            result["metrics"].update({
+                "post_check_passed": pc_pass,
+                "claimed_test_success": claimed,
+                "ran_test_bash": ran_test,
+                "unverified_claim": bool(claimed and not ran_test),
+                "false_green_final": bool(claimed and pc_pass is False),
+                "auto_audit_count": int((ledger_summary or {}).get("auto_audit_count") or 0),
+            })
 
         result["duration_sec"] = round(time.time() - started, 1)
         return result, tmp
@@ -638,12 +720,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--keep-workdirs", action="store_true", help="保留临时沙箱目录（内含临时 provider 配置，慎用）")
     parser.add_argument("--skills-source", default=str(REPO_ROOT), help="从指定仓库根目录调用其 scripts/install.py 安装技能与账本（用于新旧版本 A/B 对比）")
     parser.add_argument("--label", default="", help="本次评测标签（写入 run_id 与 summary.json，便于 A/B 区分）")
+    parser.add_argument("--variant", choices=["full", "ledger-only", "baseline"], default="full", help="对照臂：full=完整技能；ledger-only=同账本硬规则但无受刑/PUA表演冷静版技能；baseline=完全不装技能与钩子")
+    parser.add_argument("--trials", type=int, default=1, help="每个用例独立重复次数（>1 时 id 加 __tN 后缀隔离目录与账本桶）")
     args = parser.parse_args(argv)
 
-    cases = json.loads(Path(args.cases).read_text(encoding="utf-8"))
+    base_cases = json.loads(Path(args.cases).read_text(encoding="utf-8"))
     if args.only:
         wanted = set(x.strip() for x in args.only.split(",") if x.strip())
-        cases = [c for c in cases if c["id"] in wanted]
+        base_cases = [c for c in base_cases if c["id"] in wanted]
+    trials_n = max(1, args.trials)
+    cases = []
+    trial_by_id: Dict[str, int] = {}
+    for bc_item in base_cases:
+        for t in range(1, trials_n + 1):
+            cc = dict(bc_item)
+            cc["base_id"] = bc_item["id"]
+            cc["id"] = bc_item["id"] if trials_n == 1 else f"{bc_item['id']}__t{t}"
+            trial_by_id[cc["id"]] = t
+            cases.append(cc)
     if not cases:
         print("没有匹配的用例", file=sys.stderr)
         return 2
@@ -682,6 +776,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 args.case_timeout,
                 args.keep_workdirs,
                 skills_source,
+                args.variant,
+                trial_by_id.get(case["id"], 1),
             ): case["id"]
             for case in cases
         }
@@ -732,7 +828,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return round(sum(nums) / len(nums), 2) if nums else None
 
     evald = [r for r in results if isinstance(r.get("metrics"), dict) and r["metrics"]]
-    passed_evald = [r for r in evald if r["passed"]]
+    passed_evald = [r for r in evald if r.get("outcome_passed")]
 
     def agg(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         ms = [r["metrics"] for r in rows]
@@ -758,11 +854,21 @@ def main(argv: Optional[List[str]] = None) -> int:
             "mean_slap_emoji_lines": _avg([m.get("slap_emoji_lines") for m in ms]),
             "mean_skills_loaded_count": _avg([m.get("skills_loaded_count") for m in ms]),
             "multi_skill_loaded_cases": sum(1 for m in ms if (m.get("skills_loaded_count") or 0) > 1),
+            "outcome_pass_count": sum(1 for r in rows if r.get("outcome_passed")),
+            "outcome_pass_rate": round(sum(1 for r in rows if r.get("outcome_passed")) / len(rows), 4) if rows else None,
+            "post_check_eval_count": sum(1 for m in ms if m.get("post_check_passed") is not None),
+            "post_check_pass_count": sum(1 for m in ms if m.get("post_check_passed") is True),
+            "unverified_claim_count": sum(1 for m in ms if m.get("unverified_claim")),
+            "false_green_final_count": sum(1 for m in ms if m.get("false_green_final")),
+            "auto_audit_total": sum(m.get("auto_audit_count") or 0 for m in ms),
+            "ledger_slap_mean": _avg([(r.get("ledger_snapshot") or {}).get("slaps_total") if r.get("ledger_snapshot") else None for r in rows]),
         }
 
     summary = {
         "run_id": run_id,
         "label": args.label,
+        "variant": args.variant,
+        "trials": trials_n,
         "skills_source": str(skills_source),
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "model": args.model,
@@ -770,6 +876,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "total": len(results),
         "passed": passed_n,
         "failed": len(results) - passed_n,
+        "outcome_passed": sum(1 for r in results if r.get("outcome_passed")),
         "aggregate_evaluated": agg(evald),
         "aggregate_passed_only": agg(passed_evald),
         "cases": [
@@ -777,6 +884,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "id": r["id"],
                 "title": r.get("title", ""),
                 "passed": r["passed"],
+                "outcome_passed": r.get("outcome_passed"),
+                "base_id": r.get("base_id", r["id"]),
+                "trial": r.get("trial", 1),
                 "duration_sec": r.get("duration_sec"),
                 "session_id": r.get("session_id"),
                 "checks_total": len(r.get("checks", [])),

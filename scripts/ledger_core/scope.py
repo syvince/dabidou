@@ -55,7 +55,7 @@ def resolve_session_key(session_arg: Optional[str], stdin_session: str = "") -> 
     """Canonical session key shared by model Bash calls and hooks.
 
     Priority: --session-id > DABI_DOU_SESSION > ZCODE_SESSION_ID > CLAUDE_SESSION_ID
-              > hook stdin session_id > "default".
+              > CLAUDE_CODE_SESSION_ID > hook stdin session_id > "default".
     In ZCode both Bash and hook subprocesses carry the same ZCODE_SESSION_ID,
     and hook stdin session_id is the same session id.
     """
@@ -64,6 +64,7 @@ def resolve_session_key(session_arg: Optional[str], stdin_session: str = "") -> 
         or os.environ.get("DABI_DOU_SESSION", "").strip()
         or os.environ.get("ZCODE_SESSION_ID", "").strip()
         or os.environ.get("CLAUDE_SESSION_ID", "").strip()
+        or os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
         or (stdin_session or "").strip()
     )
     return raw[:MAX_SESSION_KEY_LEN] if raw else DEFAULT_SESSION_KEY

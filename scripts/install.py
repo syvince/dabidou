@@ -66,7 +66,7 @@ def backup_dir() -> Path:
     return (base / "install-backups" / stamp).resolve()
 
 
-def populate_skill(staging: Path, name: str) -> None:
+def populate_skill(staging: Path, name: str, platform: str = "zcode") -> None:
     staging.mkdir(parents=True, exist_ok=True)
     shutil.copy2(SKILL_SOURCES[name], staging / "SKILL.md")
     (staging / "scripts").mkdir(exist_ok=True)
@@ -85,13 +85,16 @@ def populate_skill(staging: Path, name: str) -> None:
         "tool": "dabi-dou-installer",
         "version": 1,
         "skill": name,
+        "platform": platform,
+        "grant_mode": ("strict" if platform in ("zcode", "claude") else "prompt"),
         "source": str(REPO_ROOT),
         "installed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
     (staging / MARKER_NAME).write_text(json.dumps(marker, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-HOOK_EVENTS = ("SessionStart", "UserPromptSubmit")
+HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop")
+HOOK_MATCHERS = {"PostToolUse": "Bash|Edit|Write|MultiEdit"}
 
 
 def resolve_hooks_config_path(args: argparse.Namespace) -> Optional[Path]:
@@ -153,7 +156,10 @@ def build_hook_group(platform: str, ledger_path: Path, event: str) -> Dict[str, 
     else:
         cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(ledger_path))} context --hook {event}"
         inner = {"type": "command", "command": cmd, "timeout": 10}
-    return {"hooks": [inner]}
+    group: Dict[str, Any] = {"hooks": [inner]}
+    if event in HOOK_MATCHERS:
+        group["matcher"] = HOOK_MATCHERS[event]
+    return group
 
 
 def _events_container(cfg: Dict[str, Any], platform: str, create: bool = True) -> Optional[Dict[str, Any]]:
@@ -360,7 +366,7 @@ def install(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     try:
         for name, target in targets.items():
             staging = staging_root / name
-            populate_skill(staging, name)
+            populate_skill(staging, name, platform=args.platform)
 
             if target.exists() and not is_managed(target) and args.force:
                 if backups_root is None:

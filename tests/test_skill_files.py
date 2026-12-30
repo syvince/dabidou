@@ -113,6 +113,33 @@ class SkillFilesTest(unittest.TestCase):
         for rel in ("scripts/ledger.py", "scripts/install.py", "tests/run_model_evals.py"):
             py_compile.compile(str(ROOT / rel), doraise=True)
 
+    def test_ablation_assets_and_fairness_contract(self):
+        import json
+        abl = json.loads((ROOT / "tests" / "eval_ablation.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(abl), 18)
+        ids = [c["id"] for c in abl]
+        self.assertEqual(len(set(ids)), 18)
+        allowed_base = {"files_contain", "files_not_contains", "post_check", "forbid_tools", "forbid_new_files", "response"}
+        for c in abl:
+            self.assertNotIn("pre_ledger", c)
+            self.assertTrue(c["prompt"].strip())
+            self.assertFalse(set(c["expect"]) - allowed_base, f"unfair base expect in {c['id']}")
+        vdir = ROOT / "tests" / "eval_variants" / "ledger-only"
+        for name in ("dabi-dou", "big-slap", "little-red-flower"):
+            p = vdir / f"{name}.md"
+            self.assertTrue(p.is_file(), f"missing variant {p}")
+            text = p.read_text(encoding="utf-8")
+            fm, _ = parse_frontmatter(text)
+            self.assertEqual(fm["name"], name)
+            self.assertTrue(len(fm["description"]) <= 240)
+        btxt = (vdir / "big-slap.md").read_text(encoding="utf-8")
+        for key in ("slap", "combo", "enlighten-reflect", "enlighten-act", "事实底线"):
+            self.assertIn(key, btxt)
+        self.assertIn("严禁写 💥", btxt)
+        runner_src = (ROOT / "tests" / "run_model_evals.py").read_text(encoding="utf-8")
+        self.assertIn('"--variant"', runner_src)
+        self.assertIn('"--trials"', runner_src)
+
     def test_eval_report_present_with_final_pass(self):
         report = (ROOT / "tests" / "EVAL_REPORT.md").read_text(encoding="utf-8")
         self.assertIn("18 / 18", report)

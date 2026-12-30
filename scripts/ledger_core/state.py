@@ -126,6 +126,10 @@ def default_project_state() -> Dict[str, Any]:
         "laziness_streak": 0,
         "auto_slap": True,
         "theatrical": False,
+        "min_tests": 1,
+        "auto_audit": "remind",
+        "auto_audit_count": 0,
+        "grant_mode": "auto",
         "self_reward": True,
         "self_reward_tasks": [],
         "events": [],
@@ -164,6 +168,16 @@ def normalize_project(raw: Any) -> Dict[str, Any]:
     base["laziness_streak"] = max(0, int(base["laziness_streak"]))
     base["auto_slap"] = bool(base["auto_slap"])
     base["theatrical"] = bool(base["theatrical"])
+    try:
+        base["min_tests"] = max(1, min(1000, int(base["min_tests"])))
+    except (TypeError, ValueError):
+        base["min_tests"] = 1
+    base["auto_audit"] = base["auto_audit"] if base["auto_audit"] in ("off", "remind", "slap") else "remind"
+    base["grant_mode"] = base["grant_mode"] if base["grant_mode"] in ("auto", "strict", "prompt") else "auto"
+    try:
+        base["auto_audit_count"] = max(0, int(base["auto_audit_count"] or 0))
+    except (TypeError, ValueError):
+        base["auto_audit_count"] = 0
     base["self_reward"] = bool(base["self_reward"])
     base["self_reward_tasks"] = list(base["self_reward_tasks"])[-MAX_TASKS:]
     base["events"] = list(base["events"])[-MAX_EVENTS:]
@@ -301,6 +315,32 @@ def record_event(
     st["events"].append(event)
     st["events"] = st["events"][-MAX_EVENTS:]
     st["updated_at"] = now_iso()
+
+
+
+def install_default_grant_mode() -> str:
+    """Per-skill-install grant policy from .dabi-dou-install.json (isolated per installed copy).
+
+    Skills root for a flat install is parents[2] of .../<skill>/scripts/ledger_core/state.py.
+    Unmanaged source checkouts have no marker and default to strict (never silently permissive).
+    """
+    marker = Path(__file__).resolve().parents[2] / ".dabi-dou-install.json"
+    try:
+        if marker.is_file():
+            d = json.loads(marker.read_text(encoding="utf-8"))
+            gm = str(d.get("grant_mode") or "").strip()
+            if gm in ("strict", "prompt"):
+                return gm
+    except (OSError, ValueError):
+        pass
+    return "strict"
+
+
+def effective_grant_mode_for(st: Dict[str, Any]) -> str:
+    gm = st.get("grant_mode") or "auto"
+    if gm == "auto":
+        gm = install_default_grant_mode()
+    return "prompt_fallback" if gm == "prompt" else "strict"
 
 
 def archive_old_session_buckets(data: Dict[str, Any], max_buckets: int = MAX_SESSION_BUCKETS) -> Optional[Dict[str, int]]:

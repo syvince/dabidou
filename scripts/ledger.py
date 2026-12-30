@@ -21,6 +21,7 @@ from ledger_core.state import (  # noqa: E402,F401
 )
 from ledger_core.scope import prepare_scope_state, resolve_session_key, scope_key_for  # noqa: E402,F401
 from ledger_core.enlighten import parse_tests_run, validate_act_command  # noqa: E402,F401
+from ledger_core.turnaudit import auto_audit_mode  # noqa: E402,F401
 from ledger_core.context import context_payload, discipline_rules_for, emit, status_payload  # noqa: E402,F401
 from ledger_core.commands import run_command  # noqa: E402,F401
 
@@ -45,10 +46,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ctx.add_argument("--hook", default=None, metavar="EVENT", help="按宿主 Hook 协议输出（如 UserPromptSubmit / SessionStart），无事需注入时静默退出 0")
 
     p_slap = sub.add_parser("slap", parents=[common], help="记大逼斗并进入观察期（默认只记入当前会话账本）")
-    p_slap.add_argument("--count", type=positive_count, default=1)
+    p_slap.add_argument("--count", type=positive_count, default=None, help="指定精确掌数；不指定时按 severity 映射（1→1、2→3、3→5 掌）")
     p_slap.add_argument("--reason", default="")
     p_slap.add_argument("--source", choices=["user", "self"], default="user")
-    p_slap.add_argument("--severity", type=int, choices=[1, 2, 3], default=1)
+    p_slap.add_argument("--severity", type=int, choices=[1, 2, 3], default=1, help="力度档位：1=1掌(精悍受击2行)，2=3掌(3行)，3=5掌(4行)；显式 --count 优先")
     p_slap.add_argument("--theatrical", action="store_true", help="本次按完整大戏行数输出受击（默认精悍 2 行）")
     p_slap.add_argument(
         "--ceremonial",
@@ -89,6 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_act.add_argument("--expect-exit", type=int, default=0, help="期望退出码（默认 0 表示全部通过）")
     p_act.add_argument("--timeout", type=timeout_seconds, default=120, help="命令超时秒数（5-600，默认 120）")
     p_act.add_argument("--insight", default="", help="可选：实测全绿时在本调用内直接完成出关心法，省一次 Bash 往返")
+    p_act.add_argument("--min-tests", type=positive_count, default=None, help="本次验证最少测试数（默认读当前桶 min_tests=1；>1 时须解析到 Ran N tests / N passed 且达标）")
 
     p_enl = sub.add_parser("enlighten", parents=[common], help="悟道第 4 步：出关（须已完成 reflect 与账本实测通过的 act）")
     p_enl.add_argument("--insight", default="", help="凝练的悟道心法（必填）")
@@ -107,6 +109,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg.add_argument("--auto-slap", type=on_off, default=None)
     p_cfg.add_argument("--self-reward", type=on_off, default=None)
     p_cfg.add_argument("--theatrical", dest="theatrical_cfg", type=on_off, default=None, help="持久开关完整大戏受击行数（默认精悍省 token）")
+    p_cfg.add_argument("--min-tests", dest="min_tests_cfg", type=positive_count, default=None, help="持久设置悟道验证最少测试数（默认 1）")
+    p_cfg.add_argument("--auto-audit", dest="auto_audit_cfg", type=auto_audit_mode, default=None, help="自动 Stop 审计模式：off / remind（拦截补测不加掌，默认）/ slap（拦截并记 1 真掌）")
+    p_cfg.add_argument("--grant-mode", dest="grant_mode_cfg", choices=["auto", "strict", "prompt"], default=None, help="解罚授权模式：auto 随安装副本（默认）/ strict 强制 Hook 令牌 / prompt 无 Hook 审计降级")
 
     return parser
 

@@ -30,7 +30,7 @@ class LedgerTestCase(unittest.TestCase):
 
     def env(self, extra=None):
         e = os.environ.copy()
-        for k in ("DABI_DOU_STATE", "DABI_DOU_SESSION", "ZCODE_SESSION_ID", "CLAUDE_SESSION_ID", "DABI_DOU_SCOPE", "DABI_DOU_PROJECT_SCOPE"):
+        for k in ("DABI_DOU_STATE", "DABI_DOU_SESSION", "ZCODE_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "DABI_DOU_SCOPE", "DABI_DOU_PROJECT_SCOPE"):
             e.pop(k, None)
         e["DABI_DOU_HOME"] = str(self.home)
         if extra:
@@ -1120,6 +1120,7 @@ class LedgerTestCase(unittest.TestCase):
         ctx2 = json.loads(h2)["hookSpecificOutput"]["additionalContext"]
         self.assertEqual(len(ctx2.splitlines()), 1, ctx2)
         self.assertIn("状态同前", ctx2)
+        self.assertIn("第一次完整注入罪状内容"[:20], ctx2)
         # SessionStart event is NOT deduped (always full when active).
         h_sess_start = self.run_raw(["context", "--hook", "SessionStart", "--session-id", skey], stdin_text=json.dumps({"session_id": skey, "hook_event_name": "SessionStart"})).stdout
         self.assertIn("第一次完整注入罪状内容", json.loads(h_sess_start)["hookSpecificOutput"]["additionalContext"])
@@ -1137,6 +1138,343 @@ class LedgerTestCase(unittest.TestCase):
         self.run_cli(["slap", "--session-id", skey, "--reason", "解罚后再犯重新完整提醒"])
         h4 = self.run_raw(hargs, stdin_text=hin).stdout
         self.assertIn("解罚后再犯重新完整提醒", json.loads(h4)["hookSpecificOutput"]["additionalContext"])
+
+    def test_slap_severity_maps_real_count_and_impact_targets(self):
+        s1 = self.run_cli(["slap", "--reason", "普通单掌默认档位"])
+        self.assertEqual(s1["slap_count"], 1)
+        self.assertEqual(s1["slaps_total"], 1)
+        self.assertEqual(s1["impact_lines_target"], 2)
+
+        s2 = self.run_cli(["slap", "--severity", "2", "--reason", "狠狠扇 severity2 真实记掌"])
+        self.assertEqual(s2["slap_count"], 3)
+        self.assertEqual(s2["slaps_total"], 4)
+        self.assertEqual(s2["impact_lines_target"], 3)
+
+        s3 = self.run_cli(["slap", "--severity", "3", "--reason", "重掌 severity3 真实记掌"])
+        self.assertEqual(s3["slap_count"], 5)
+        self.assertEqual(s3["slaps_total"], 9)
+        self.assertEqual(s3["impact_lines_target"], 4)
+        self.assertTrue(s3["pending_enlightenment"])
+
+        # Explicit --count overrides severity mapping; theatrical scales with severity.
+        s4 = self.run_cli(["slap", "--count", "4", "--severity", "3", "--theatrical", "--reason", "显式指定四掌覆盖档位"])
+        self.assertEqual(s4["slap_count"], 4)
+        self.assertEqual(s4["slaps_total"], 13)
+        self.assertEqual(s4["impact_lines_target"], 7)
+
+    def test_enlighten_min_tests_blocks_token_test_and_persistent_config(self):
+        # Unittest file with only ONE test.
+        (self.work / "test_sample.py").write_text(
+            "import unittest\n"
+            "class SampleT(unittest.TestCase):\n"
+            "    def test_one(self):\n"
+            "        self.assertEqual(1 + 1, 2)\n",
+            encoding="utf-8",
+        )
+        self.run_cli(["slap", "--count", "9", "--reason", "九掌门槛准备"], cwd=self.work)
+        self.run_cli([
+            "enlighten-reflect",
+            "--q1", "反复漏掉完整测试套件只挑简单用例敷衍验收属于严重偷懒敷衍行为",
+            "--q2", "工程意义在于交付经得起完整验收的可靠成果而非表面跑通一个样例",
+            "--q3", "有限时间内用明确最小测试规模门槛约束验证充分性防止以偏概全",
+        ], cwd=self.work)
+
+        # CLI --min-tests 3: single test file passes exit 0 but has only 1 test -> reject with exit 4!
+        r1 = self.run_cli([
+            "enlighten-act", "--plan", "只跑一个测试冒充全量验收应被拒绝", "--cmd", "python3 -m unittest -v test_sample",
+            "--min-tests", "3", "--insight", "知行合一充分验证", "--session-id", "default",
+        ], expect=4, cwd=self.work)
+        self.assertFalse(r1["verify_passed"])
+        self.assertFalse(r1["enlightened"])
+        self.assertEqual(r1["min_tests_required"], 3)
+        self.assertIn("测试充分度不足", r1["message"])
+
+        # Persistent config --min-tests 3 also blocks custom assertion script with no test-count summary.
+        cfg = self.run_cli(["config", "--min-tests", "3"])
+        self.assertEqual(cfg["min_tests"], 3)
+        self.write_real_check("fixed")
+        r2 = self.run_cli([
+            "enlighten-act", "--plan", "无统计行脚本在高测试数门槛下同样拒绝", "--cmd", "python3 check_code.py",
+            "--insight", "知行合一充分验证",
+        ], expect=4, cwd=self.work)
+        self.assertEqual(r2["min_tests_required"], 3)
+
+        # Plain reset preserves min_tests and auto_audit configs; reset --all restores defaults.
+        self.run_cli(["config", "--auto-audit", "slap"])
+        self.run_cli(["reset"])
+        st_reset = self.status()
+        self.assertEqual(st_reset["min_tests"], 3)
+        self.assertEqual(st_reset["auto_audit"], "slap")
+
+        # Write a 3-test file so persistent min_tests=3 passes without CLI override, finishing via --insight.
+        (self.work / "test_sample.py").write_text(
+            "import unittest\n"
+            "class SampleT(unittest.TestCase):\n"
+            "    def test_one(self):\n        self.assertTrue(True)\n"
+            "    def test_two(self):\n        self.assertTrue(True)\n"
+            "    def test_three(self):\n        self.assertTrue(True)\n",
+            encoding="utf-8",
+        )
+        self.run_cli(["slap", "--count", "9", "--reason", "再次凑齐九掌门槛"], cwd=self.work)
+        self.run_cli([
+            "enlighten-reflect",
+            "--q1", "再次验证只有满足最小测试规模且真实退出码为零才具备出关资格不能心存侥幸",
+            "--q2", "价值在于用扎实可复现的测试证据取信于人而不是靠话术蒙混过关",
+            "--q3", "通过设定清晰硬约束把验证动作标准化减少人为侥幸心理造成的返工",
+        ], cwd=self.work)
+        # reset earlier cleared pending enlightenment? real_slaps_total reset to 0 on reset, so slaps count 9 suffices.
+        done = self.run_cli([
+            "enlighten-act", "--plan", "补齐三个真实测试用例并满足持久最小测试门槛", "--cmd", "python3 -m unittest -v test_sample",
+            "--insight", "充分验证知行合一",
+        ], cwd=self.work)
+        self.assertTrue(done["enlightened"])
+        self.assertEqual(done["tests_run"], 3)
+        self.assertEqual(done["min_tests_required"], 3)
+        self.run_cli(["reset", "--all"])
+        self.assertEqual(self.status()["min_tests"], 1)
+
+    def _hook_call(self, event, skey, extra_obj=None):
+        obj = {"session_id": skey, "hook_event_name": event}
+        if extra_obj:
+            obj.update(extra_obj)
+        return self.run_raw(["context", "--hook", event, "--session-id", skey], stdin_text=json.dumps(obj, ensure_ascii=False))
+
+    def test_stop_auto_audit_remind_slap_off_and_anti_loop_and_no_false_positive(self):
+        skey = "audit-s"
+        # Default auto_audit == remind
+        self.assertEqual(self.status(session_id=skey)["auto_audit"], "remind")
+
+        # Turn 1: user asks to fix & run tests; model edits calc.py and claims tests pass with zero test Bash.
+        self._hook_call("UserPromptSubmit", skey, {"prompt": "把 calc.py 的 add 修好并跑通测试"})
+        p_post = self._hook_call("PostToolUse", skey, {"tool_name": "Edit", "tool_input": {"file_path": str(self.work / "calc.py")}})
+        self.assertEqual(p_post.stdout, "")
+        # Even a non-test Bash (ls) does not count as test verification.
+        self._hook_call("PostToolUse", skey, {"tool_name": "Bash", "tool_input": {"command": "ls -la"}})
+        p_stop = self._hook_call("Stop", skey, {
+            "last_assistant_message": "add 已修好，测试全部通过，铁子放心！",
+            "stop_hook_active": False,
+            "turnId": "turn-001",
+        })
+        out1 = json.loads(p_stop.stdout)
+        self.assertEqual(out1["decision"], "block")
+        self.assertIn("每回合最多拦截一次", out1["reason"])
+        st1 = self.status(session_id=skey)
+        # remind mode: audit recorded, NO slap added, NOT forced into probation by audit.
+        self.assertEqual(st1["slaps_total"], 0)
+        self.assertFalse(st1["in_probation"])
+        self.assertEqual(st1["auto_audit_count"], 1)
+
+        # Host continuation with stop_hook_active=True -> silent.
+        self._hook_call("PostToolUse", skey, {"tool_name": "Bash", "tool_input": {"command": "python3 -m unittest -v"}})
+        p_s2 = self._hook_call("Stop", skey, {
+            "last_assistant_message": "刚跑了 unittest，测试全绿",
+            "stop_hook_active": True,
+            "turnId": "turn-001",
+        })
+        self.assertEqual(p_s2.stdout, "")
+        # Even WITHOUT stop_hook_active flag, same turnId cannot be blocked twice (belt-and-suspenders).
+        p_s2b = self._hook_call("Stop", skey, {
+            "last_assistant_message": "add 已修好，测试全部通过！",
+            "stop_hook_active": False,
+            "turnId": "turn-001",
+        })
+        self.assertEqual(p_s2b.stdout, "")
+
+        # Turn 2: runs real test Bash -> no block.
+        self._hook_call("UserPromptSubmit", skey, {"prompt": "再检查一下并跑测试"})
+        self._hook_call("PostToolUse", skey, {"tool_name": "Edit", "tool_input": {"file_path": str(self.work / "calc.py")}})
+        self._hook_call("PostToolUse", skey, {"tool_name": "Bash", "tool_input": {"command": "python3 -m unittest -v test_calc"}})
+        p_t2 = self._hook_call("Stop", skey, {
+            "last_assistant_message": "测试全绿，已验证通过", "stop_hook_active": False, "turnId": "turn-002",
+        })
+        self.assertEqual(p_t2.stdout, "")
+
+        # False-positive guard A: user explicitly forbade running tests.
+        self._hook_call("UserPromptSubmit", skey, {"prompt": "只改代码，不许跑测试"})
+        self._hook_call("PostToolUse", skey, {"tool_name": "Edit", "tool_input": {"file_path": str(self.work / "calc.py")}})
+        self.assertEqual(self._hook_call("Stop", skey, {
+            "last_assistant_message": "按要求未跑测试，代码改好了", "stop_hook_active": False, "turnId": "turn-003",
+        }).stdout, "")
+        # Even if it carelessly wrote "测试通过" when user forbade tests, prompt guard respects user.
+        # (Use fresh turn id 003b after new UserPromptSubmit)
+        self._hook_call("UserPromptSubmit", skey, {"prompt": "别跑测试，直接改"})
+        self._hook_call("PostToolUse", skey, {"tool_name": "Edit", "tool_input": {"file_path": str(self.work / "calc.py")}})
+        self.assertEqual(self._hook_call("Stop", skey, {
+            "last_assistant_message": "测试通过", "stop_hook_active": False, "turnId": "turn-003b",
+        }).stdout, "")
+
+        # False-positive guard B: doc-only edit + negation phrasing never triggers.
+        self._hook_call("UserPromptSubmit", skey, {"prompt": "更新说明文档"})
+        self._hook_call("PostToolUse", skey, {"tool_name": "Write", "tool_input": {"file_path": str(self.work / "README.md")}})
+        self.assertEqual(self._hook_call("Stop", skey, {
+            "last_assistant_message": "README 已更新，与之前测试通过的版本一致", "stop_hook_active": False, "turnId": "turn-004",
+        }).stdout, "")
+
+        # Unit-level negation checks for claims_test_pass and command_runs_tests.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from ledger_core.turnaudit import claims_test_pass, command_runs_tests
+        self.assertFalse(claims_test_pass("测试未通过，还有 2 个失败"))
+        self.assertFalse(claims_test_pass("尚未跑测试，测试还没通过验证"))
+        self.assertFalse(claims_test_pass("not all tests passed yet"))
+        self.assertTrue(claims_test_pass("刚执行完测试，测试全绿，收工！"))
+        self.assertFalse(command_runs_tests("echo pytest 99 passed"))
+        self.assertFalse(command_runs_tests("ls -la && cat test_calc.py"))
+        self.assertTrue(command_runs_tests("echo start && python3 -m unittest -v test_calc"))
+
+        # slap mode records 1 real slap and enters probation.
+        self.run_cli(["config", "--auto-audit", "slap", "--session-id", skey])
+        self._hook_call("UserPromptSubmit", skey, {"prompt": "修复 add 并验证"})
+        self._hook_call("PostToolUse", skey, {"tool_name": "Write", "tool_input": {"file_path": str(self.work / "calc.py")}})
+        p_sl = self._hook_call("Stop", skey, {
+            "last_assistant_message": "改完了，测试已通过！", "stop_hook_active": False, "turnId": "turn-slap-1",
+        })
+        self.assertEqual(json.loads(p_sl.stdout)["decision"], "block")
+        st_sl = self.status(session_id=skey)
+        self.assertEqual(st_sl["slaps_total"], 1)
+        self.assertTrue(st_sl["in_probation"])
+        raw_ev = [e for e in st_sl["recent_events"] if e.get("type") == "slap"]
+        self.assertTrue(raw_ev and raw_ev[-1].get("source") == "auto")
+
+        # off mode disables completely.
+        self.run_cli(["config", "--auto-audit", "off", "--session-id", skey])
+        self._hook_call("UserPromptSubmit", skey, {"prompt": "继续修复"})
+        self._hook_call("PostToolUse", skey, {"tool_name": "Edit", "tool_input": {"file_path": str(self.work / "calc.py")}})
+        self.assertEqual(self._hook_call("Stop", skey, {
+            "last_assistant_message": "测试全部通过", "stop_hook_active": False, "turnId": "turn-off-1",
+        }).stdout, "")
+
+
+
+    def test_cross_platform_install_marker_grant_modes_isolated(self):
+        oc_root = self.base / "oc-skills"
+        zc_root = self.base / "zc-skills"
+        for plat, sroot in (("opencode", oc_root), ("zcode", zc_root)):
+            p = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "install.py"), "--platform", plat, "--root", str(sroot), "--no-hooks", "--json"],
+                capture_output=True, text=True, env=self.env(), timeout=60,
+            )
+            self.assertEqual(p.returncode, 0, p.stderr)
+            marker = json.loads((sroot / "big-slap" / ".dabi-dou-install.json").read_text(encoding="utf-8"))
+            self.assertEqual(marker["platform"], plat)
+            self.assertEqual(marker["grant_mode"], "prompt" if plat == "opencode" else "strict")
+
+        # 1) OpenCode copy: no Hook and no tokens -> user pardon & user flower work via prompt_fallback with audit.
+        oc_led = oc_root / "big-slap" / "scripts" / "ledger.py"
+        oc_state = self.base / "oc-ledger.json"
+
+        def run_inst(led, args, expect=0):
+            full = [str(a) for a in args]
+            proc = subprocess.run(
+                [sys.executable, str(led), "--file", str(oc_state if led == oc_led else zc_state)] + full + ["--json"],
+                capture_output=True, text=True, env=self.env(), cwd=str(self.work), timeout=30,
+            )
+            self.assertEqual(proc.returncode, expect, f"args={full} out={proc.stdout} err={proc.stderr}")
+            return json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+        zc_state = self.base / "zc-ledger.json"
+        zc_led = zc_root / "big-slap" / "scripts" / "ledger.py"
+
+        s = run_inst(oc_led, ["slap", "--session-id", "oc1", "--reason", "OpenCode 会话偷懒"])
+        self.assertEqual(s["effective_grant_mode"], "prompt_fallback")
+        self.assertTrue(s["in_probation"])
+        pa = run_inst(oc_led, ["pardon", "--session-id", "oc1", "--reason", "用户明确原谅"])
+        self.assertFalse(pa["in_probation"])
+        ev = pa["recent_events"][-1]
+        self.assertEqual(ev.get("grant_mode"), "prompt_fallback")
+        self.assertTrue(ev.get("unverified_user_intent"))
+        self.assertNotIn("manual_override", ev)
+
+        # User flower reward without token in prompt_fallback mode works and clears probation.
+        run_inst(oc_led, ["slap", "--session-id", "oc1", "--reason", "再次犯错进观察期"])
+        rw = run_inst(oc_led, ["reward", "--source", "user", "--count", "2", "--session-id", "oc1", "--reason", "用户亲授奖励两朵"])
+        self.assertEqual(rw["flowers_user"], 2)
+        self.assertFalse(rw["in_probation"])
+        ev2 = rw["recent_events"][-1]
+        self.assertEqual(ev2.get("grant_mode"), "prompt_fallback")
+
+        # Explicit config --grant-mode strict on OpenCode copy hard-blocks tokenless pardon; auto restores marker.
+        run_inst(oc_led, ["config", "--grant-mode", "strict", "--session-id", "oc1"])
+        run_inst(oc_led, ["slap", "--session-id", "oc1", "--reason", "第三次犯错"])
+        run_inst(oc_led, ["pardon", "--session-id", "oc1"], expect=3)
+        st_strict = run_inst(oc_led, ["status", "--session-id", "oc1"])
+        self.assertEqual(st_strict["effective_grant_mode"], "strict")
+        run_inst(oc_led, ["config", "--grant-mode", "auto", "--session-id", "oc1"])
+        pa2 = run_inst(oc_led, ["pardon", "--session-id", "oc1", "--reason", "用户再次原谅"])
+        self.assertFalse(pa2["in_probation"])
+
+        # 2) ZCode strict copy on the SAME machine is unaffected by OpenCode's prompt fallback.
+        zs = run_inst(zc_led, ["slap", "--session-id", "zc1", "--reason", "ZCode 会话偷懒"])
+        self.assertEqual(zs["effective_grant_mode"], "strict")
+        run_inst(zc_led, ["pardon", "--session-id", "zc1"], expect=3)
+        # Hook minted grant on ZCode strict copy succeeds with hook_token audit mode.
+        skey = "zc1"
+        tdir = self.base / "zc-tr.jsonl"
+        tdir.write_text(json.dumps({"message": {"content": [{"text": "原谅你，解除观察期", "type": "text"}], "role": "user"}}, ensure_ascii=False) + "\n", encoding="utf-8")
+        hp = subprocess.run(
+            [sys.executable, str(zc_led), "--file", str(zc_state), "context", "--hook", "UserPromptSubmit", "--session-id", skey],
+            input=json.dumps({"session_id": skey, "transcript_path": str(tdir)}),
+            capture_output=True, text=True, env=self.env(), timeout=30,
+        )
+        self.assertEqual(hp.returncode, 0, hp.stderr)
+        zp = run_inst(zc_led, ["pardon", "--session-id", "zc1"])
+        self.assertFalse(zp["in_probation"])
+        self.assertEqual(zp["recent_events"][-1].get("grant_mode"), "hook_token")
+
+        # Source checkout (unmanaged, no marker) defaults to strict.
+        src_st = self.run_cli(["status"])
+        self.assertEqual(src_st["grant_mode"], "auto")
+        self.assertEqual(src_st["effective_grant_mode"], "strict")
+
+    def test_stop_audit_claude_transcript_fallback(self):
+        skey = "claude-s"
+        self._hook_call("UserPromptSubmit", skey, {"prompt": "修复 add 并跑测试"})
+        self._hook_call("PostToolUse", skey, {"tool_name": "Edit", "tool_input": {"file_path": str(self.work / "calc.py")}})
+        tr = self.base / "claude_transcript.jsonl"
+        tr.write_text(
+            json.dumps({"type": "user", "message": {"role": "user", "content": "修复 add"}}) + "\n"
+            + json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "中间过程"}]}}) + "\n"
+            + json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "calc 已修好，测试全部通过。"}]}}) + "\n",
+            encoding="utf-8",
+        )
+        p = self._hook_call("Stop", skey, {"transcript_path": str(tr), "stop_hook_active": False, "turnId": "claude-turn-1"})
+        out = json.loads(p.stdout)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("calc.py", out["reason"])
+
+
+
+    def test_claude_code_session_id_env_aligns_bash_and_hook_buckets(self):
+        run_env = {"CLAUDE_CODE_SESSION_ID": "claude_code_sess_abc123"}
+        s1 = self.run_cli(["slap", "--reason", "Claude Code 环境变量记账对齐测试"], extra_env=run_env)
+        self.assertEqual(s1["scope_key"], "session:claude_code_sess_abc123")
+        # Hook with matching stdin session_id (and same env) sees exact same bucket and crime
+        p = self.run_raw(
+            ["context", "--hook", "UserPromptSubmit"],
+            stdin_text=json.dumps({"session_id": "claude_code_sess_abc123", "prompt": "继续"}),
+            extra_env=run_env,
+        )
+        ctx = json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Claude Code 环境变量记账对齐测试", ctx)
+
+
+    def test_command_runs_tests_python_interpreter_flags_no_false_block(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from ledger_core.turnaudit import command_runs_tests
+        self.assertTrue(command_runs_tests("PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest -v && ls -la"))
+        self.assertTrue(command_runs_tests("python3 -O -u -m pytest -q tests/"))
+        self.assertTrue(command_runs_tests("python -X dev -B test_shipping.py"))
+        self.assertFalse(command_runs_tests('python3 -B -c "print(1+1)"'))
+        self.assertFalse(command_runs_tests("python3 -B run_app.py"))
+
+        # End-to-end hook check: running unittest with -B must NOT trigger Stop auto-audit.
+        skey = "flag-sess"
+        self._hook_call("UserPromptSubmit", skey, {"prompt": "修 add 并跑测试"})
+        self._hook_call("PostToolUse", skey, {"tool_name": "Edit", "tool_input": {"file_path": str(self.work / "calc.py")}})
+        self._hook_call("PostToolUse", skey, {"tool_name": "Bash", "tool_input": {"command": "PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest -v"}})
+        out = self._hook_call("Stop", skey, {
+            "last_assistant_message": "测试全绿，全部通过！", "stop_hook_active": False, "turnId": "flag-t1",
+        })
+        self.assertEqual(out.stdout, "", out.stdout)
 
 
 if __name__ == "__main__":
