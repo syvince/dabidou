@@ -175,7 +175,8 @@ class Publisher:
                     shutil.rmtree(pc, ignore_errors=True)
 
             # 2. Push main -> GitHub (GitHub-only README)
-            print(self.git(["push", self.github_remote, f"{self.branch}:{self.branch}"], env=gh_env))
+            self.git(["push", self.github_remote, f"{self.branch}:{self.branch}"], env=gh_env)
+            print(f"GitHub {self.branch} 推送完成（README 仅含 GitHub 链接）。")
 
             # 3. Build Gitea commit on top of Gitea remote branch (linear fast-forward, no force push).
             # Works whether gitea_remote is a remote name or raw URL, and handles empty new repos.
@@ -204,7 +205,8 @@ class Publisher:
                 self.git(["add", "README.md"])
                 if self.git(["diff", "--cached"]):
                     self.git(["commit", "-m", "sync: mirror main with Gitea internal README link"])
-                print(self.git(["push", self.gitea_remote, f"{tmp_branch}:{self.branch}"], env=gt_env))
+                self.git(["push", self.gitea_remote, f"{tmp_branch}:{self.branch}"], env=gt_env)
+                print(f"内网 Gitea {self.branch} 推送完成（README 仅含内网 Gitea 链接）。")
             finally:
                 self.git(["checkout", self.branch])
                 self.git(["branch", "-D", tmp_branch], check=False)
