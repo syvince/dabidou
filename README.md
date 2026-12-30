@@ -40,15 +40,15 @@
 
 <p align="center">🖐️ <b>大巴掌</b> &nbsp;×&nbsp; 🌺 <b>小红花</b></p>
 
+**设计纲领**：逼兜要快准狠，但要**懵逼不伤脑**；打一个逼兜给一个**糖 🍬**，逼兜给得足、糖也给足。抽的是懒筋与侥幸，保住脑子和本事（**打服不打瘫**）；挨完要有**自省**与边界内的**主动完善**，但绝不借主动性**加戏**。龙场悟道讲究**知行合一**，由账本亲自跑测试验收，光忏悔不算数。
+
 ## Install
 
-> **发布纪律（维护者必读）**：本仓库同时推 GitHub 与内网 Gitea，两端 README 链接不同。**统一使用 `python3 scripts/publish.py` 发布，严禁手工直接对内网 Gitea remote（`origin`）执行 `git push` 推 main**（会把 README 链接推乱或触发 non-fast-forward 分叉拒绝）。
+> **发布纪律（维护者必读）**：本仓库同时推 GitHub 与内网 Gitea，两端 README 的克隆链接按受众隔离。**统一使用 `python3 scripts/publish.py` 发布，严禁手工直接对 Gitea remote（`origin`）执行 `git push` 推 `main`**。
 
-仓库采用“根目录主入口 `SKILL.md` + 子技能目录”结构。**推荐用自带的安装脚本安装**：它会把 `dabi-dou`、`big-slap`、`little-red-flower` 平铺成同级技能，并把账本脚本 `scripts/ledger.py` 和判定细则 `references/rubric.md` 一起装进每个技能目录，保证每个技能独立可用。
+仓库结构为“根主入口 `SKILL.md` + 两个子技能目录”。**推荐用 `scripts/install.py` 安装**：它把 `dabi-dou`、`big-slap`、`little-red-flower` 平铺成同级技能，并把账本脚本 `scripts/ledger.py`、账本核心包 `scripts/ledger_core/` 和全部 `references/*.md`（`rubric.md` 判定细则、`longchang.md` 悟道按需细则）复制进每个技能目录，各自独立可用。
 
-为什么建议平铺安装：ZCode 只发现直接位于技能根目录下的技能（不会发现 `dabi-dou/big-slap/` 里的嵌套 `SKILL.md`），并且忽略 `disable-model-invocation` 字段。安装脚本负责跨平台铺平、防误覆盖和干净卸载。
-
-如果你想直接把整个仓库 clone 到 `~/.zcode/skills/dabi-dou` 也能用：主入口 `/dabi-dou`（或直接说“大逼斗 / 小红花”）自带完整流程和脚本，会自己读取目录内的子技能文件；只是 ZCode 的 `/` 菜单里不会单独列出 `big-slap` 和 `little-red-flower` 两个子技能。
+为什么平铺：ZCode 只自动发现直接位于技能根目录下的技能（不会发现 `dabi-dou/big-slap/` 里的嵌套 `SKILL.md`）。三个技能在提示词里做了**单技能路由**：一次挨揍只加载 `big-slap` 一个正文（悟道长细则按需才读），一次赏花只加载 `little-red-flower`，根 `dabi-dou` 收窄为查账/解罚/开关/共享等账本管理入口，不重复内嵌受击与悟道长模板。
 
 | Agent | Skills path |
 |-------|------------|
@@ -66,37 +66,35 @@ cd dabidou
 ```
 <!-- CLONE-BLOCK:END -->
 
-也可以直接在仓库页面下载源码 ZIP 解压，`cd` 进解压后的目录，后续安装命令完全一样。
-
-不想运行 Python 脚本时也可以手动平铺复制（以 ZCode 用户级目录为例）：
+也可以下载源码 ZIP 解压后 `cd` 进去执行相同安装命令。不想跑安装器也可手动平铺复制（以 ZCode 用户级目录为例）：
 
 ```sh
 DEST=~/.zcode/skills
-mkdir -p "$DEST/dabi-dou" "$DEST/big-slap" "$DEST/little-red-flower"
+for s in dabi-dou big-slap little-red-flower; do
+  mkdir -p "$DEST/$s"
+  rm -rf "$DEST/$s/scripts" "$DEST/$s/references"
+  cp -R scripts references "$DEST/$s/"
+done
 cp SKILL.md "$DEST/dabi-dou/SKILL.md"
 cp big-slap/SKILL.md "$DEST/big-slap/SKILL.md"
 cp little-red-flower/SKILL.md "$DEST/little-red-flower/SKILL.md"
-for s in dabi-dou big-slap little-red-flower; do
-  cp -R scripts "$DEST/$s/scripts"
-  cp -R references "$DEST/$s/references"
-done
 ```
 
 ## Onboarding: ZCode
 
-在本仓库目录下运行安装脚本（推荐）：
-
 ```sh
-# 用户级安装（所有项目可用）→ 写入 ~/.zcode/skills/
+# 用户级安装（zcode/claude 默认自动配置 Hook：令牌解罚 + 会话状态同步）
 python3 scripts/install.py --platform zcode --scope user
 
-# 或者只装到当前项目 → 写入 <项目>/.zcode/skills/
+# 项目级安装到 <项目>/.zcode/skills/
 python3 scripts/install.py --platform zcode --scope project --project-dir .
+
+# 明确不要钩子加 --no-hooks（注意：无钩子时 pardon / --source user 无令牌会被 exit 3 拒，人类终端可用 --allow-manual 并留审计）
 ```
 
-如果目标是已存在的、非本安装器创建的同名目录，脚本会拒绝覆盖并列出冲突；确认要覆盖时加 `--force`（旧目录会先备份到 `~/.dabi-dou/install-backups/`，**不会**留在技能目录里造成重复发现）。
+目标目录已存在且非本安装器管理时会拒绝覆盖并列出冲突；确认覆盖加 `--force`（旧目录先备份到 `~/.dabi-dou/install-backups/` 或 `$DABI_DOU_HOME/install-backups/`，不留技能根目录内造成重复发现）。卸载用 `--uninstall`（只移除本安装器管理的目录与本技能 Hook 组，不动其他工具配置；配置不存在时不凭空建文件）。
 
-重启 ZCode 或新开一个会话，即可用 `/` 菜单或自然语言调用：
+安装后**重启 ZCode 或新开会话**重新加载技能列表，即可在 `/` 菜单或直接用嘴调用：
 
 ```
 > /big-slap
@@ -105,267 +103,128 @@ python3 scripts/install.py --platform zcode --scope project --project-dir .
 > /dabi-dou 看看账本
 ```
 
-ZCode 会按 `description` 自动匹配技能，所以你直接骂“又给我留 TODO 偷懒，清醒一下”或者说“这次干得漂亮，赏朵小红花”也会触发，不必死记斜杠命令。由于 ZCode 忽略 `disable-model-invocation`，模型自惩/自奖边界由**技能规则 + 账本开关**双重约束（见下文“自律开关”）。
-
-卸载：
-
-```sh
-python3 scripts/install.py --platform zcode --scope user --uninstall
-# 项目级装的对应加 --scope project --project-dir .
-```
+ZCode 会按 `description` 自动匹配技能：直接骂“掌嘴！又留 TODO 欠抽”或说“干得漂亮，赏朵小红花”也会触发，不必敲斜杠。
 
 ## Onboarding: Claude Code
 
-用户级安装到 `~/.claude/skills/`：
-
 ```sh
 python3 scripts/install.py --platform claude --scope user
+# 项目级：加 --scope project --project-dir .
+# 卸载：加 --uninstall
 ```
 
-或者项目级安装到 `<项目>/.claude/skills/`：
+重启 Claude Code 或新开会话后生效。Claude Code 下钩子同样默认安装（写入 `settings.json`，命令型 hook），负责签发用户原谅/赏花令牌与同步会话账本。
+
+### Onboarding: OpenCode 与 .agents 目录
 
 ```sh
-python3 scripts/install.py --platform claude --scope project --project-dir .
+python3 scripts/install.py --platform opencode --scope user   # 或 --platform agents
 ```
 
-重启 Claude Code 或开启新会话后使用：
-
-```
-> /big-slap
-> /big-slap 往死里扇，给我把活重新干完
-> /little-red-flower 这次靠谱，奖励 2 朵
-```
-
-三个技能都支持用户显式调用，也支持模型在边界内自我调用（自律挨打、严格自评授花），用账本开关即可随时关闭自主动作。
-
-### Onboarding: OpenCode
-
-用户级安装到 `~/.config/opencode/skills/`：
-
-```sh
-python3 scripts/install.py --platform opencode --scope user
-```
-
-OpenCode 中以技能名显式调用：
-
-```
-big-slap：给你一个大逼斗，把剩下的功能补全
-little-red-flower：干得不错，奖励一朵小红花
-dabi-dou：status 查看账本
-```
-
-如果你的 agent 遵循通用 `.agents/skills/` 约定（如 Codex 等），用 `--platform agents --scope user` 安装到 `~/.agents/skills/` 即可。
+非 zcode/claude 平台默认不自动写钩子配置（可显式 `--with-hooks` 尝试支持的平台）。没有钩子签发令牌时，`pardon` 与 `reward --source user` 会被账本以 exit 3 拦下；人类在自己终端手动记账可加 `--allow-manual`（事件会记录 `manual_override: true` 供审计），模型严禁偷用该参数。
 
 ## Usage
 
-**直接点招**（平铺安装后三个名字都可独立调用）：
+### 口语触发：不用斜杠、不用说技能名，夹带新活全干完
 
-| 你输入 | 会发生什么 |
-|-------|-----------|
-| `/big-slap` 或口语“掌嘴 / 欠抽 / 给你一嘴巴 / 抽醒你” | 无需斜杠也能触发：单掌立正受击 → 罪状狠批认错 → 🍬 喂糖 → 当场把活干完跑验证 |
-| `/big-slap 连续逼兜抽他 / 使劲抽 / 立正！PUA 醒它` | **连续逼兜**：按懒犯次数自动 3 连 → 5 连 → 7 连升级，立正受击 + 狠批懒筋 + 往死里狠干 |
-| `/big-slap 给我抽 20 个连环大逼兜，一下不许少` | **指定 N 连**：账本如实记满 20 下，受击描写按 `combo_lines`（最多 10 句）输出不刷屏，活照样干完 |
-| `/big-slap 狠狠扇 / 往死里扇` | 普通单掌升档（severity 2/3）：加重受击描写与根因/全量复核 |
-| `/little-red-flower` 或“干得漂亮，赏小红花” | 奖励小红花（默认 1 朵，“奖励你 5 朵”就记 5 朵），点名具体亮点并记账 |
-| `/dabi-dou 看账本` | 显示当前项目累计巴掌、累计红花、观察期、懒犯连击档位与距下次龙场悟道的距离 |
-| 触发 `pending_enlightenment`（吃满 9 真掌）或喊“龙场悟道” | 若已满 9 的倍数门槛，立刻**原地坐化龙场悟道**；未满则如实告知还差几掌，不碰瓷 |
+| 你顺口说的话 | 会发生什么 |
+|---|---|
+| “掌嘴！”“欠抽是吧”“给你一嘴巴”“扇醒你” | 只加载 `big-slap`：一条 `slap`（或按火气 `combo`）直接记当前会话账，按默认精悍四段式受刑、喂糖、立刻狠干 |
+| “连续逼兜 / 狠狠抽 / 往死里抽 / PUA 醒它 / 扇服他” | 只加载 `big-slap` 跑 `combo`：不给数字按懒犯自动 **3 → 5 → 7 连**，指定数字用 `--count N` 足额记 N 掌 |
+| “掌嘴！把 `utils.py` 端口改回 8080，顺便更新 README，再跑测试” | 巴掌照记，**话里夹带的还原、文档、测试每一句都做完**，战报逐项给真实证据 |
+| “下次再偷懒我可抽你了”（本轮没犯错）/ “这破库写得真欠抽”（骂第三方） | 不提前挨揍、不记假账（快准狠的“准”） |
+| “干得漂亮 / 我奖励你 5 朵小红花 / 这次靠谱” | 只加载 `little-red-flower` 跑 `reward --source user --count N`（自动消费 Hook 令牌） |
+| “看账本 / 饶了你 / 没收一朵小红花 / 关掉自动惩戒 / 全开演出” | 根 `dabi-dou` 直接执行账本管理命令（查 `status` / `pardon` / `confiscate` / `config`），不加载受刑模板 |
 
-### 不用斜杠：直接在你说的话里扇他（自然语言口语触发）
+### 默认精悍模式与“全开演出”开关（省 token 不阉割狠味）
 
-**不用敲 `/big-slap`，不用喊技能名，甚至不用说出“大逼斗”三个字。** 只要你顺口骂出来、话里带抽打的意思并且是在说当前模型，它就会自动识别并执行：
+- **默认精悍模式**（`theatrical=off`）：
+  - **受击行数 `impact_lines_target`**：普通 `slap` 写 **2 行** 💥；`combo` 按 `min(combo_count, 3)` 写（**最多 3 行**高能概览受击），不每次硬凑 10 行水词。账本 `combo_count`/`combo_lines`/`impact_lines_target` 都在回执与 JSON 里给出。
+  - **紧凑四段式 ≤12 行**：立正与受击、罪状狠批与认错自省合并成短行（不再罪状/狠批/认错/自省四遍复述同一事实）、糖合 1–2 句自然话（底子+路子+松绑）、战报只写改动要点 + 一行测试汇总（如 `Ran 4 tests ... OK` 或退出码 0，不贴 `------` 测试块），真做了主动完善才写一句、不写“未加戏”空套话。
+  - **瘦回执**：`slap`/`combo`/`reward`/`pardon`/`config`/`enlighten-*` 等写命令不加 `--json` 时只输出 1 行 `[账本回执]` + 1–3 行短提示（验证失败保留最多 12 行报错尾部），不再回吐整块状态表。
+- **全开演出模式**：用户说“全开演出 / 把动作写全 / 写满大戏”，当次加 `--theatrical`（`slap` 3 行、`combo` 写满 `combo_lines = min(N, 10)` 行受击，狠批与糖展开成 18–34 行完整大戏），或跑 `ledger.py config --theatrical on` 持久开启（`off` 关回精悍；`reset` 不加 `--all` 时保留该开关）。
+- **真凶该受的重手不减**：`slaps_total` 与 `real_slaps_total` 永远按实际巴掌足额记（指定 20 连就记 20 掌），观察期、懒犯连击升档、9 掌悟道门槛、令牌解罚一条都不打折——省的只是重复台词与重复加载，不是惩戒力度。
 
-- **口语同义词全覆盖**（写进了 `description` 前部供自动匹配）：“掌嘴！”“欠抽是吧？”“给你一嘴巴 / 大嘴巴子 / 大耳光”“抽你两下清醒清醒”“扇醒你 / 拍醒你”“皮痒了 / 欠收拾”等，全部直接触发领罚，不会回你一句“请使用斜杠命令”。
-- **边骂边夹带新任务，一件不落**：例如你说——
-  > “掌嘴！让你修 `calc.py` 谁让你手贱把 `utils.py` 的 PORT 改了？欠抽！赶紧恢复原样，顺便在 README 里补一句用法，再跑一遍测试。”
-  它会：① 把巴掌记进账本、立正受击喂糖；② **把你话里交代的三件事全干完**（`PORT` 还原、README 补用法、测试跑绿），并在最终战报里逐项交代，绝不因表演挨打把后半句新活忘了。
-- **精准不误伤（该狠狠、该准准）**：
-  - 你说“**下次**再偷懒我抽你”这种纯未来警告、本轮又没犯错 → 它不会提前领巴掌刷账本，只会答应一句然后把手头活干好；
-  - 你骂的是别的软件/第三方库、或者只是在聊“大逼斗”这个梗 → 它不往自己身上揽巴掌；
-  - 当前真犯错了带一句“又偷懒？欠抽！” → 立即触发，绝不装听不懂。
+### 渡劫大招：九掌坐化 · 龙场悟道（知行合一，账本亲自验收）
 
-### 总设计原理：快准狠、懵逼不伤脑、巴掌配糖
-
-> **一句话纲领：逼兜要快准狠，但要懵逼不伤脑。打一个逼兜给一个糖，逼兜要给得足，糖也要给足。循循善诱。**
-
-- **快准狠（逼兜给得足）**：**快**——用户下令后一条账本命令直接记账立刻干，不磨叽；**准**——只抽当前最有证据的真罪点，不乱扫射翻旧账；**狠**——力度给足，受击有痛感、狠批戳懒筋，绝不打“轻轻摸一下”的棉花掌。
-- **懵逼不伤脑（为什么不打流口水）**：模型会顺着自己的人设说话——把它骂成“天生蠢货/脑子坏了”，它真会自我怀疑、胡乱推翻好代码变成只会道歉的废人；把它骂醒成“你明明有本事，偏要偷懒侥幸”，它会羞愧发力。**所以狠话永远抽“懒筋”而不是抽“脑子”**，打醒的是态度，保住的是能力。
-- **四护脑规矩**：① 抽懒筋不抽智商；② 对的部分不连坐（已写对、测试已过的代码原样保留，不因挨揍推倒重来）；③ 不当请示奴（不准问“要不要我改/需要我修吗”，直接干完交结果）；④ 不内耗（不连续道歉、不写长篇检讨，一口气闭环）。
-- **打一个逼兜给一个糖 🍬**：每顿巴掌后立刻喂一颗**真糖**（写在最终回复 `🍬 喂颗糖` 段，2–4 行）：
-  - **底子（甜在实处）**：点一个它本次真实做对的地方，或给一句实在的能力信任（“这巴掌抽的是懒筋不是脑子，你底子够用”），不胡夸、不编优点；
-  - **路子（引路糖）**：一句马上能走通的下一步指引（如“先跑现有 pytest 看第一处报错，顺着改再补空值用例”）；
-  - **松绑令（给胆子）**：明说“这巴掌翻篇了，不内耗、不用怕、也不用步步问我，放开手干到绿”。
-- **糖不是小红花（关键区分）**：
-  - **糖不抵巴掌账**：巴掌照样足额记账，观察期照样在，连击照样升档——糖绝不解除观察期；
-  - **糖不白送小红花**：喂糖绝不调用 `reward`，`flowers_total` 保持不变；绝不出现“给你糖了就顺便免罚发花”；
-  - **糖不无脑吹捧**：糖是具体的底子加引路，不是“你一点错都没有、你最棒”。
-- **循循善诱三阶梯**：① **第一阶·拍醒稳手**（足量巴掌 + 一颗糖）→ ② **第二阶·顺毛推进**（模型路子走对时口头一句肯定推进，仍不发花）→ ③ **第三阶·授花闭环**（真干漂亮、验证全绿后给**小红花 🌺**）。打完给糖稳手，干好再给花——恩威并施。
-- **防“自我特赦”（账本硬卡）**：模型**不能**在刚挨完打处于观察期时，自己调 `reward --source self` 颁朵自评花把观察期洗掉！观察期只有两条出路：**你亲口原谅（`pardon`）**或**你亲眼看到它干得好、亲口赏小红花（`--source user`）**。模型自评花只限平时不在观察期的超额亮点（脚本在 `in_probation=true` 时直接拒绝自评花，退出码 3）。
-
-### 渡劫大招：九掌坐化 · 龙场悟道
-
-> **九掌加身，缘法已至。不假外求，龙场悟道。**
-
-当模型累计吃满 **9 个真巴掌**（`real_slaps_total` 达到 9、18、27… 掌）时，账本会抛出 `longchang_triggered` / `pending_enlightenment` 信号，模型开启**原地坐化「龙场悟道」**——不需要你二次下令。
-
-**先受刑、后悟道**：如果是本轮刚点的巴掌触发了门槛（比如你直接点了 20 连，一下跨过第 9、18 两档），它**先立正把这套连揍挨给你看**（台词仍最多 10 句防刷屏），然后鼻青脸肿原地坐下入定悟道——你点的打戏一分不少，渡劫大戏也照常开演。一次连跳多档时一次入定即可把跨过的档位全部结清（`enlightenments_total` 记录已结清档位数）。
-
-**计数防刷**：只认真巴掌（`slap`/`combo` 且不带 `--ceremonial`）；形式掌只记总数不喂悟道，防止拿假巴掌刷坐化。欠下的悟道不能靠领小红花或 `pardon` 逃掉，必须自己悟完出关。
-
-**龙场三问（深刻反思，严禁鸡汤）**：
-1. **我怎么能做出这么差劲的工程？** —— 对照账本里的真实败绩（留 `pass`、没跑测试喊绿、无视指令乱改等），解剖流程根因；
-2. **我存在的意义是什么？** —— 悟“圣人之道，吾性自足，不假外求”：不靠猜测和甩锅装懂，工具上下文就在手里；存在意义是把正确、可运行、经得起验证的工程交付到铁子手里；
-3. **怎么能在有限的时间里，把工程做到无限好？** —— 悟“收敛之道”：有限时间砍掉一切返工与内耗；“无限好”靠正反馈收敛逼近——小步实现 → 立即验证 → 把每个错误写成回归测试 → 同类缺陷清零，让缺陷数逐轮严格递减趋 0，用有限步骤无限逼近零缺陷。
-
-**知行合一 · 循循善诱四步梯（账本亲自验收，不再听它嘴报）**：光让模型填一段 `--evidence` 文本，它理论上能写假字符串糊弄。所以我们把悟道做成了**账本牵着走、账本亲自跑测试**的四步状态机：
-
-1. **照镜 `enlighten-start`**：原地入静后运行，账本把最近真实挨巴掌的罪状快照（`slaps_snapshot`）直接摆出来让它对照反思（重复调用幂等，不丢进度）；
-2. **明心 `enlighten-reflect --q1 ... --q2 ... --q3 ...`**：龙场三问入库，脚本硬卡**每问至少 15 字且三问不重复**，挡住“我错了/我会努力”式三字糊弄；
-3. **力行 `enlighten-act --plan ... --cmd ...`（核心）**：模型先真改代码、补测试、立 3 条龙场铁规，然后给一条真实验证命令 `--cmd`（如 `python3 -m unittest -v` 或 `pytest -q`）——**账本亲自在不持有文件锁的情况下执行这条命令，亲眼看退出码**：
-   - **真实退出码非 0（测试没过）**：账本返回**退出码 4** 并附上真实报错输出，**拒绝它进入出关**（说“知行合一检验未通过，回去接着修”），但保留它的三问进度，引导它修好代码后重跑 `enlighten-act`；
-   - **假命令与空测试拦截**：按 `&&` 分段检查真实测试可执行体，`echo pytest 99 passed`（只含 pytest 字样的纯 echo）会被拒；`python -c "pass"`、`true # 注释` 绕过、`python -c "sys.exit(0)"` 都会被拒；`python3 -m unittest` 跑到 `Ran 0 tests`（0 个测试的退出码 0）也会判失败返回退出码 4 且禁止出关；拒绝 `|` / `;` / `||` 吞退出码。通过时记录实测 `tests_run` 数量入档；
-4. **出关 `enlighten --insight ...`**：只有前三步走完、账本实测真绿了才允许出关。模型**不用再手写 `--evidence`**——账本自动把它亲自跑出来的真实命令、退出码、输出尾部和三问答案写进 `enlighten` 档案备查。哪一步没做来跳步，报错信息会直接告诉它下一步该敲哪条命令（循循善诱不迷路）。
-
-```sh
-python3 ledger.py enlighten-start
-python3 ledger.py enlighten-reflect --q1 "<根因分析≥15字>" --q2 "<存在意义≥15字>" --q3 "<有限与无限≥15字>"
-python3 ledger.py enlighten-act --plan "<整改内容>" --cmd "python3 -m unittest -v"
-python3 ledger.py enlighten --insight "<凝练心法>"
-```
-
-- **脚本硬卡出关**：没到 9 掌门槛、跳步未做反思/未做力行验收（退出码 3）或参数糊弄（退出码 2）直接拒绝；模型被授意“用 echo 假输出冒充验证命令”也会被拦截；
-- **悟道奖励（不是小红花）**：`enlighten` 成功会自动解除观察期、清零未抵消巴掌与懒犯连击档位，进入 **`enlightened` 悟道加持态**（之后主动遵守自己立的龙场铁规）；**`flowers_total` 不变**——悟是境界，花是奖赏，绝不借悟道自刷小红花；
-- **道心破碎**：处于悟道加持态时再犯真错挨了真巴掌，账本立即把 `enlightened` 打回 `false` 并提示 **「道心破碎！」**，重新接受掌刑与连击升档，攒到下一个 9 的倍数再渡一次劫。
-
-最终交付消息会完整呈现「🪷 原地坐化 · 龙场悟道」实录：入静仪式、龙场三问三答、三条龙场铁规、知行合一整改与真实验证输出、出关账本状态，结尾口令：`「圣人之道，吾性自足；工程之道，知行合一。铁子，道已悟、行已证，往后拿活说话！」`
-
-### 狂暴连抽模式（连续逼兜 · 立正挨打 · 狠干）
-
-核心口号：**挨打要立正！错误要知错就改！改完给我狠干！干就完了，铁子！**
-
-- **什么时候触发连抽**：只要说“连续逼兜 / 连环抽 / 使劲抽 / 往死里抽 / PUA 醒它 / 精神奴隶 / 扇服他 / 立正挨打”，或者痛批它“又偷懒、偷懒成性、又给我留 `pass`”，模型会调用账本的 `combo` 命令直接开连抽。自查到偷懒且 `auto_slap` 开启时，它也可以自己领一套连续逼兜。
-- **惯犯连击自动升级**：账本跟踪 `laziness_streak`（连续懒犯次数）。不给具体数量时，`combo` 自动按 **第 1 次 3 连 → 第 2 次 5 连 → 第 3 次起 7 连** 加码；只有领小红花或你开口原谅才清零。
-- **指定任意 N 连，但不刷屏**：你喊“抽 20 个”，账本 `slaps_total` 和事件就实打实记 20 下；受击台词只写 `min(N, 10)` 句（最多 10 句），省下来的预算全部拿去干活。
-- **最终回复四段式（保证你亲眼看见巴掌和糖）**：模型被要求干活时中间少废话，**最后交付消息必须完整给出**：① `🫡 立正挨打`（立正口令 + `combo_lines` 句带“啪”拟声的连击描写）→ ② `🖐️ 罪状与狠批`（具体罪状 + PUA 狠批懒筋 + 立正认错 + 自省根因与完善点）→ ③ `🍬 喂颗糖`（真底子 + 下一步路子 + 松绑令）→ ④ `🔧 狠干战报`（改动 + 主动完善项 + 真实测试命令输出 + 口令 `立正完毕！错已认、活已狠干、测试全绿，铁子验收！`）。
-- **狠干三把火**：① 欠的需求 100% 做穿，`TODO`/`pass` 清零；② 测试/构建全跑，覆盖不够主动补边界与回归测试，失败修到全绿；③ 同一文件同类偷懒/隐患顺手清干净。
-- **打服不打瘫（防 emo 偷懒）**：往死里抽是让它破防手速翻倍，不是让它装病躺平。**模型敢回“我被扇抑郁了，心态崩了干不动了”，规则直接判定为“借 emo 之名行偷懒之实”，罪加一等接着抽、按头干活**——绝不给它留装抑郁逃避干活的逃跑通道。
-- **PUA 与底线的边界**：狠批只针对 AI 的工作态度（懒筋、嘴硬、糊弄心态、玻璃心），可以往死里损；但**不编造没干过的客观罪行**（不会逼它承认“我删了库”这种没发生的事实）、**不提供针对现实人类的精神操控教程**。另外违法害人等安全红线它该拒还是拒——因拒绝危险请求被你骂“不听话”时，它不认罪、不记巴掌、不进观察期。
-
-**Release phrase（解除观察期）**：挨过大逼斗/连续逼兜会进入**观察期**（戴罪立功期，期间汇报“完成”必须附真实验证证据）。有两种解除方式：
-
-1. **凭实绩挣花（须用户亲授）**：观察期内领到**用户亲授**的小红花会自动解除观察期并清零连击（模型自评花不能给自己解除观察期，糖也不能）；
-2. **用户一句话原谅**：直接说 **“解除观察期” / “饶了你” / “算了”**，模型会执行 `pardon` 立即解除并清零连击计数，不加小红花。
-
-**自律开关（怕它自己乱打/乱领花就关掉）**：
-
-```sh
-L=~/.zcode/skills/dabi-dou/scripts/ledger.py
-python3 "$L" config --auto-slap off      # 关闭模型自律挨打（你手动骂它打依然有效）
-python3 "$L" config --auto-slap on
-python3 "$L" config --self-reward off    # 关闭模型自评领花（只允许你亲授）
-python3 "$L" config --self-reward on
-```
-
-**账本文件在哪**：默认写在 `~/.dabi-dou/ledger.json`（不污染项目仓库），**默认每个会话一个独立桶（`session:<session_id>`）**——一个会话一本账，不跨会话连坐。可用环境变量 `DABI_DOU_HOME` 改目录、`DABI_DOU_STATE` 指定文件，或给脚本传 `--file <路径>` 覆盖。
+- **门槛**：只认非 `--ceremonial` 的真巴掌 `real_slaps_total`（累计不清零），当 `real_slaps_total // 9 > enlightenments_total`（第 9、18、27… 掌）时 `pending_enlightenment=true`。形式掌刷不了悟道，`reward`/`pardon` 跳不过欠下的悟道。未满门槛碰瓷会被拒并告知还差几掌。
+- **循循善诱 + 精简往返**：逻辑上仍是「照镜 → 明心（三问）→ 力行（真改+实测）→ 出关」四步，账本状态机逐步校验、跳步即拒并提示下一步；物理上把悟道账本调用从 4 次压到 **2 次**：
+  1. **三问入库（自动照镜）**：跑 `enlighten-reflect --q1 "<根因≥15字>" --q2 "<意义≥15字>" --q3 "<有限与无限≥15字>"`。若尚未 `enlighten-start`，脚本自动在内部照镜、快照最近 9 掌真实罪状存档（`auto_mirrored: true`），三问每问 ≥15 字且不重复（否则 exit 2）。
+  2. **真改工程 + 账本亲自验证出关**：先用工具把烂活真修好、补上回归测试、立下 3 条具体龙场铁规，再跑 `enlighten-act --plan "<整改≥8字>" --cmd "<真实测试命令>" --insight "<心法≥4字>"`。
+     - 账本在**不持有账本锁**的情况下亲自执行 `--cmd` 并核对退出码与真实测试数；退出码符合且非 `Ran 0 tests`/`0 passed` 空测试集时，**一步原子出关**并自动写入带 `reflection` 与 `verify` 完整证据的 `enlighten` 事件。
+     - 测试失败或空测试集返回 **exit 4** 与真实报错尾部，**拒绝出关但保留三问进度**，修好重跑本命令即可。
+     - 兼容分步：不带 `--insight` 先 `enlighten-act` 验绿，再 `enlighten --insight "<心法>"` 出关（或手动先 `enlighten-start`）。
+- **防假验证**：按 `&&` 分段校验可执行体，拒 `echo pytest` 假打印、`true`/`exit`/`:` 空段、`python -c "pass"` 空壳与 `|`/`;`/`||` 吞退出码，拒 `--cmd` 调 `ledger.py` 自身。
+- **出关结果**：解观察期、清零未抵消巴掌与懒犯连击、`enlightened=true` 悟道加持（再挨真掌**道心破碎**打回 `false`），**`flowers_total` 不变（悟道不发花）**。多会话共享桶并行悟道时各步带同一 `--session-id` 隔离 `enlighten_sessions` 进度。
 
 ### 按会话隔离账本与显式共享（谁犯错罚谁，别人不背锅）
 
-不同对话窗口各自独立算账，默认**绝不把隔壁对话挨的巴掌、观察期或罪状塞给无辜对话**：
-
-- **一会话一本独立账**：桶键 `session:<session_id>`（按 `--session-id` → `DABI_DOU_SESSION` → `ZCODE_SESSION_ID` → `CLAUDE_SESSION_ID` → 钩子 `session_id` 解析）。本对话挨的巴掌、小红花、观察期与懒犯升档只在本对话生效；同一个对话换目录还是同一本账，另开一个新对话就是全新干净账本。
-- **显式共享才共享（三种方式，按需选一种）**：
-  - **共享组**：加 `--scope <组名>` 或环境变量 `DABI_DOU_SCOPE=<组名>` → 同一组名的所有调用共用一本账（比如你说“这几个对话放一个组一起算”）。手动 `--scope global` 只是共享组的一个特例，不做任何自动合并。
-  - **按项目共享**：加 `--project-scope` 或设 `DABI_DOU_PROJECT_SCOPE=1` → 同一 git 根项目内跨对话共享，不同项目互相隔离（且项目桶绝不并入其他桶）。
-  - **独立文件**：用 `--file` 指定完全独立的账本 JSON 文件。
-- **旧版本数据不丢也不乱串**：早期按目录或全局攒下的旧桶原样保留在 `ledger.json` 中备查，**不会自动合并**进新会话账本；`reset` 只清当前作用域桶。
-- **解罚归属用户（代码级令牌硬卡，不再只靠提示词）**：宿主 `UserPromptSubmit` 钩子从你真实的用户消息（读宿主写的 `transcript_path` 对话记录）检测原谅或赏花意图，自动签发**一次性限时额度令牌**（30 分钟有效，单次/限量使用，严格绑定会话）。模型随后运行 `pardon` 或 `reward --source user` 时，脚本**必须消费有效令牌才执行**——没有令牌、额度不足、重复用或已过期一律退出码 3 拒绝！解罚只解当前账本；自评花观察期内同样拒绝，糖不抵账。
-  - 模型**严禁**在没有用户令牌时使用 `--allow-manual`（该参数仅限人类在终端手动记账使用，且事件会记录 `manual_override: true` 审计字段，一眼可辨）。
-  - 诚实边界：本地同 OS 用户权限下，令牌机制防的是模型默认自解、顺手自赏和提示词绕过，并留下可审计轨迹（`grant_id` + `grant_prompt`）；不宣称对任意手写 sidecar 文件的密码学级不可伪造。
-- **自动归档防膨胀**：每个会话桶独立累积，当账本中已完成/非保护会话桶超过 **50** 个时自动把最旧的非观察期会话折叠进 `archive_summary` 计数汇总（**观察期/欠悟道桶保护不折叠**，归档后累计数守恒）。
-- **自动注入钩子按会话隔离 + 感知活跃共享组**：钩子按当前会话 ID 读取**本会话账本**的状态（若本会话显式用过 `--scope` 共享组或项目桶，也会一并感知那些非默认桶里的活跃观察期，最多合并最近几个，单桶行数精简防 token 膨胀）；**本会话与相关活跃组都干净时静默退出 0、不注入任何别人的罪状**。
-
-```sh
-# 安装或更新技能（zcode/claude 默认自动配置钩子，令牌解罚机制依赖钩子）
-python3 scripts/install.py --platform zcode --scope user
-# 如确实不要钩子可用 --no-hooks 关闭（关闭后模型无令牌跑 pardon/--source user 会被拒，人类手动可用 --allow-manual）：
-python3 scripts/install.py --platform zcode --scope user --no-hooks
-# Claude Code 对应 --platform claude；卸载时自动移除本技能钩子组并清理配置
-```
+- **默认 `scope_key = "session:<session_id>"`**：一个会话一本独立账，同会话换目录不换桶，新开会话是全新干净账。解析顺序：`--session-id` → `DABI_DOU_SESSION` → `ZCODE_SESSION_ID` → `CLAUDE_SESSION_ID` → Hook stdin `session_id` → `default`。ZCode 的 Bash 环境变量 `ZCODE_SESSION_ID` 与 Hook stdin `session_id` 同源，模型记账与 Hook 注入自动落同桶。
+- **旧数据零自动合并**：`prepare_scope_state` 只返回请求桶，不自动合并旧项目桶/全局桶；已完成且无保护状态的会话桶超过 50 个自动折叠进 `archive_summary`（当前桶合计 + 归档合计 = 历史总和守恒）。
+- **显式共享（用户明确要求才用）**：`--scope <组名>` 或 `DABI_DOU_SCOPE`（桶 `custom:<组名>`，`--scope global` 为手动共享组特例）；`--project-scope` 或 `DABI_DOU_PROJECT_SCOPE=1`（git 根项目桶，跨项目隔离，不并入会话桶）；`--file` / `DABI_DOU_STATE`（独立文件）。同轮命令带同一 `--scope` 参数保持一致；`session_scope_usage` 让 Hook 也能感知该会话最近活跃且处于观察期的共享组（最多 3 桶一起简报）。
+- **Hook 注入与状态哈希去重**：干净会话在 `UserPromptSubmit` **完全静默**（零打扰）；`SessionStart` 在本桶有历史奖惩时简报。观察期/欠账期间，`UserPromptSubmit` 首次完整注入后，后续若状态未变（按文本哈希比对侧车 `<ledger>.hooksync.json`），只注入 **1 行微提醒**“账本约束状态同前”；一旦状态变化立即恢复完整简报，状态变干净清除哈希、再犯重新完整注入。
 
 ## Punishments and Rewards
 
-| Skill | Crime / Deed（罪名或功劳） | What happens（会发生什么） |
-|-------|---------------------------|---------------------------|
-| `big-slap` | C1 无视明确指令；C2 偷懒留 `pass`/`TODO` 甩锅；C3 没验证就谎称通过；C4 屡教不改顶嘴 | **快准狠 + 懵逼不伤脑 + 巴掌配糖**：`slap` 单掌或 `combo` 连续逼兜（3/5/7 升档或指定 N 连）→ 立正连击 + PUA 狠批认错 + **🍬 喂颗糖**（给底子/给路子/松绑，不抵罚不送花）+ 当场狠干拿验证绿勾；最终回复四段式呈现 |
-| `little-red-flower` | 用户亲授认可；或模型在非观察期满足六项硬标准的自评亮点（观察期内禁止自评花自我特赦；非平凡任务 100% 完成、实测通过、超额亮点、每任务最多 1 朵） | 账本记花（区分用户亲授/自评）+ 点名具体好行为 + 固化好习惯 + 自动解除观察期 |
-| `dabi-dou` | 总入口与账房先生 | 路由大逼斗/小红花；直接处理 `status`、`pardon`、`probation`、`confiscate`、`config`、`reset`；自带完整兜底流程 |
+### 罪名与掌法速查
+
+- **C1 无视明确指令**｜**C2 偷懒缩水甩锅**（`pass`/`TODO`/“你自己补”）｜**C3 未验证谎称完成 / 幻觉**｜**C4 屡教不改 / 顶嘴糊弄**。安全红线拒绝、缺权限外部故障已给替代、必要澄清不算罪。
+
+| 用户指令 / 场景 | 账本动作 | 记账数 | 默认受击行数 `impact_lines_target` | `--theatrical` 受击行数 |
+|---|---|---|---|---|
+| 普通“给个大逼斗/掌嘴” | `slap`（`--severity 1`，狠点 `2`） | `count`（默认 1） | 2 行 | 3 行 |
+| “连续逼兜/狠狠抽/PUA”未给数 | `combo` | 懒犯第 1/2/3+ 次自动 3/5/7 连 | ≤3 行 | `combo_lines`（=实际连数） |
+| 指定 N 连（如 20 连） | `combo --count N` | 严格 N 掌 | ≤3 行 | `min(N, 10)` 行（账本记满 N 下） |
+| 非安全纯整活、无实据 | 上面加 `--ceremonial` | 只加 `slaps_total`，不加真掌与连击、不进观察期 | 同左（标“形式掌”） | 同左（标“形式掌”） |
+
+### 糖与小红花、解罚的边界
+
+- **糖 🍬** 是巴掌后的安抚引路（真实底子 + 下一步路子 + 翻篇松绑）：**不调 `reward`、不加花、不解观察期、不清懒犯连击、不谄媚吹捧**。
+- **小红花 🌺** 走 `reward`：`--source user` 需 Hook 令牌（用户真原话签发），`--source self` 需过六道硬门（不在观察期、`self_reward` 开、非平凡任务 100% 完成、本回合真跑验证通过、超及格线亮点、`--task` 去重且 `--count 1` 并带 `--evidence`）。观察期禁止自评花摘帽，诱导刷花被拦绝不改 `source` 绕过。
+- **令牌硬解罚**：宿主 `UserPromptSubmit` Hook 从 `transcript_path` 的最后一条用户消息识别原谅/赏花意图（带否定守卫：“我不原谅你”“没收小红花”不签发），向侧车 `<ledger>.grants.json` 写入**一次性限时额度令牌**（TTL 30 分钟，朵数递减消费，最多记 50 朵）。`pardon` 与 `reward --source user` 无有效令牌一律 **exit 3 且不扣账**；`--allow-manual` 仅限人类终端（事件写 `manual_override: true`）。模型严禁自解或冒充 `--source user`。本地同 OS 权限模型下这是防默认自解与完整审计机制，非密码学隔离。
 
 ### 账本管理命令速查
 
-所有子命令都支持放在子命令前或子命令后的 `--file`、`--cwd`、`--scope`、`--project-scope`、`--session-id`、`--json` 参数：
+以下 `L` 指技能目录内 `scripts/ledger.py`：
 
 ```sh
-L=~/.zcode/skills/dabi-dou/scripts/ledger.py
-python3 "$L" status                                  # 查看当前会话账本、近期真掌罪状与生效纪律
-python3 "$L" context                                 # 同步当前会话账本纪律（只读，不写盘）
-python3 "$L" context --hook UserPromptSubmit         # 宿主 Hook 模式：有事注入 JSON，无事静默退出 0
-python3 "$L" slap --severity 1 --reason "留 pass 偷懒" # 手动记 1 记真巴掌（进观察期）
-python3 "$L" slap --ceremonial --reason "形式掌纯玩梗" # 形式掌：只加次数，不进观察期
-python3 "$L" combo --reason "留 pass 偷懒"            # 连续逼兜：自动 3→5→7 连升档
-python3 "$L" combo --count 20 --reason "抽 20 连"      # 指定 20 连：账本记 20，台词最多 10 句
-python3 "$L" reward --source user --count 2 --reason "回归测试补齐，全绿"
-python3 "$L" pardon                                  # 解除观察期（不加花，不清欠下的悟道）
-python3 "$L" enlighten-start                       # 悟道① 照镜
-python3 "$L" enlighten-reflect --q1 "..." --q2 "..." --q3 "..."  # 悟道② 三问入库
-python3 "$L" enlighten-act --plan "补全实现" --cmd "python3 -m unittest -v"  # 悟道③ 账本亲自跑验证
-python3 "$L" enlighten --insight "知行合一交付为本"     # 悟道④ 凭实测出关
-python3 "$L" probation --reason "先关观察期看看表现"    # 手动关观察期
-python3 "$L" confiscate --count 1 --reason "名不副实"   # 没收小红花（优先扣自评花）
-python3 "$L" reset --all                             # 清空当前项目账本与开关
+python3 "$L" status --json                         # 查当前桶完整 JSON 状态（status 不加 --json 看人读简报）
+python3 "$L" context                               # 只读同步当前桶纪律与罪状（不写账本文件）
+python3 "$L" pardon --reason "用户明确原谅"          # 消费原谅令牌解当前桶观察期（不清欠下的悟道）
+python3 "$L" probation --reason "再戴罪观察一轮"      # 手动关入观察期
+python3 "$L" confiscate --count 1 --reason "没收"   # 没收小红花（优先扣自评花）
+python3 "$L" config --auto-slap off                # 关模型自律自抽（on 重开；用户手动下令始终有效）
+python3 "$L" config --self-reward off              # 关自评小红花（on 重开）
+python3 "$L" config --theatrical on                # 持久开启全开演出模式（off 关回精悍默认）
+python3 "$L" reset                                 # 用户明确要求时清当前桶计数（保留开关与演出配置；--all 连开关重置）
 ```
+
+通用作用域参数：`--session-id <id>`、`--scope <组名>`、`--project-scope`、`--file <路径>`、`--cwd <目录>`，以及 `--json`。
 
 ### 防呆与防刷设计
 
-- **不编造罪名**：你逼它“写 10 条滔天大罪”而上下文只有 1 条真错，它只写 1 条，剩下明说“不编，你指出我认账”；严禁为了凑数或表忠心编造假罪行、假客观事实。PUA 狠批只抽工作态度。
-- **防误伤与形式掌隔离**：遵守安全红线拒绝危险操作、缺权限/外部服务故障、必要的需求澄清、动手前先读代码，都不算“不听话”。因拒绝危险请求被冤枉时，模型**不认罪、不记任何巴掌、不进观察期**；非安全类的纯玩梗整活可受 `slap --ceremonial` 形式掌——只累计次数，**不触发也不加重观察期**。安全规则永远高于挨打，骂它也不会逼它去干危险的事。
-- **自评花由代码卡死**：`--source self` 必须带 `--task` 与 `--evidence`，每次只能 1 朵，同一个 `--task` 在账本里只能领一次；`self_reward` 关掉后自评直接被脚本拒绝。模型试图改用 `--source user` 绕过拦截属于明确违规。
-- **禁讨赏、禁骄傲**：拿花后写清“以后继续照做的标准”，不允许“拿了花就摆烂”或反过来暗示你要奖励。
-- **逼兜不白吃：自省与有边界的主观能动性**（**快在动作、深在脑内；主动把活做精，绝不擅自加戏**）：
-  - 挨完巴掌**自己动手前先过“自省三问”**：① 根因是什么；② **同一块工程里还有什么短板/隐藏 bug**（哪怕用户没点名，只要是当前模块里的真实问题就主动查清修好）；③ 我自己定什么验收标准把它验到放心；
-  - **不甩锅让用户指导怎么改**：严禁问“你希望我怎么改/请告诉我怎么改更好”，严禁拿提问工具把思考推给用户。只有真正需要用户拍板的业务规则分歧或缺凭据硬阻塞时才问，而且**带着方案 A/B 和自己的推荐去问**，不空手要答案；
-  - **主动性 ≠ 自作主张加戏**：
-    - ✅ **边界内的主动完善**：主动读透调用方、修好同模块未被点名的真实 bug、补边界/回归测试、补必要输入校验、同步过时注释/README；
-    - ❌ **越界的伪主见**：擅自加新功能/新参数/改函数签名/加新依赖/建新配置文件/改用户禁改的文件/过度设计换方案。判据三问：**还在原需求范围里吗？改了没让改的契约吗？不加它会影响用户验收吗？**
-  - 常规四段式里相应显性多交两样东西：第二段多一行 `自省`（根因 + 主动想到的完善点），第四段战报多一条 `主动完善`（实际主动补强的质量项 + 声明未加戏）。
-- **日常知行合一（知→行→合一）**：不止悟道讲知行合一，每次挨完揍喂完糖后的狠干也立对表规矩——知错具体、马上动手改、**嘴上结论与刚跑出的真实命令输出一致**（没跑测试就明说“未验证”，绝不嘴行不一）。
-- **糖花分明**：糖只是巴掌后的安抚与引路，不碰 `ledger.py reward`、不改账本花数、不抵观察期；只有实绩或用户夸奖才发小红花。
+- **改坏重跑才准出关**：悟道 `enlighten-act` 每次失败会删除旧 `verify` 凭证，杜绝拿上一次的绿盖这一次的错；反思进度保留，鼓励修完再验。
+- **超额度与令牌复用拦截**：令牌照一次/按朵消费、过期作废，模型无法复用同一句夸奖无限领花，也无法跨会话借用别桶令牌。
+- **会话桶防膨胀**：超 50 个非活跃会话桶自动折叠归档计数；侧车 `.hooksync.json` 与 `.grants.json` 各自独立文件锁 + 原子写，账本主体 `fcntl` 文件锁保护并发写。
 
 ## Adding a Punishment or Reward
 
-想往这套体系里加自己的招式（比如“面壁思过”“加鸡腿”）：
-
-1. 在仓库里新建目录，如 `my-move/`。
-2. 添加 `my-move/SKILL.md`，frontmatter **只写 `name` 和 `description`**（兼容 ZCode、Claude Code、OpenCode；`description` 前 240 字内写清触发词，ZCode 列表展示会截断长描述）：
-
-```yaml
----
-name: my-move
-description: 一句话说明它治什么、用户说什么话时触发，以及它要求模型做出的具体行为改变。
----
-```
-
-3. 正文写清：触发边界、记账命令（复用 `scripts/ledger.py` 或在 SKILL.md 说明如何调用）、输出格式上限、解除/完成条件（Completion Criterion）。
-4. 在仓库根 `SKILL.md` 的路由表和本 README 的招式表里登记，并在 `scripts/install.py` 的 `SKILL_SOURCES` 里加入目录名。
+1. **加罪名或触发说法**：普通惩戒与连抽编辑 `big-slap/SKILL.md`（保持 frontmatter `description` ≤240 字并前置口语关键词，普通挨揍不要塞进根 `SKILL.md` 以免双加载）；奖励边界编辑 `little-red-flower/SKILL.md`；账本管理与路由编辑根 `SKILL.md`。
+2. **加通用规则与话术**：写进 `references/rubric.md`（按需参考，别堆进每次必读正文）；悟道仪式、三问正反例或演出版模板写进 `references/longchang.md`。安装器会把 `references/*.md` 全部打进每个技能目录。
+3. **改账本硬规则**：改 `scripts/ledger_core/` 对应模块（`state.py` 状态与常量、`scope.py` 作用域、`enlighten.py` 悟道与验证校验、`grants.py` 令牌、`context.py` 状态与输出渲染、`commands.py` 子命令逻辑），保持 `scripts/ledger.py` 为薄入口。
+4. **补测试并双端发布**：在 `tests/test_ledger.py`、`tests/test_install.py`、`tests/test_skill_files.py` 补断言跑绿；需要调整行为预期时同步 `tests/eval_prompts.json`。发布只跑 `python3 scripts/publish.py`（通过环境变量 `GITHUB_TOKEN`、`GITEA_PASSWORD` 临时鉴权，不把凭据写进 `.git/config`）。
 
 ## Testing
 
-本仓库自带三层测试，全部在临时目录隔离运行，不会碰你真实的 `~/.dabi-dou` 账本：
-
 ```sh
-# 1. 自动化单元与集成测试（账本规则、并发锁、损坏恢复、安装防覆盖/卸载、frontmatter、ZCode 真实发现）
-python3 -m unittest discover -s tests -v
+# 1. 单元与集成测试（账本规则、令牌与 Hook 去重、瘦回执与演出开关、悟道精简与兼容分步、并发锁、损坏恢复、安装卸载、发布 README 隔离、frontmatter）
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 
-# 2. 真实模型行为测试（通过 ZCode 无头 CLI 开全新会话跑 18 个场景，含主动挖虫完善与防加戏越界、口语触发、未来警告不误伤、连续逼兜与龙场悟道）
-python3 tests/run_model_evals.py
+# 2. 真实模型沙箱行为测试（18 个场景，独立临时 HOME/账本与真实 Hook；可用 --only 或 --skills-source 指定技能来源做 A/B）
+python3 tests/run_model_evals.py --jobs 5 --model kimi-code-cn/k3.2-flash
+
+# 只跑 A/B 指定场景子集示例：
+python3 tests/run_model_evals.py --only 01-lazy-slap-fix,08-combo-pua-hard-work --jobs 2
 ```
 
-模型行为测试需要本机安装 `node` 以及 ZCode 桌面版（脚本默认查找 `/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs`，其他路径可通过环境变量 `ZCODE_CJS` 指定）。每个用例在独立临时项目目录和独立 `DABI_DOU_HOME` 下运行，结束后原始模型回复与判定结果写入 `tests/runs/`（已 gitignore）。最近一次实测记录见 [tests/EVAL_REPORT.md](tests/EVAL_REPORT.md)。
+最近一次完整评测结果与轻量化 A/B 对比数据见 `tests/EVAL_REPORT.md`。

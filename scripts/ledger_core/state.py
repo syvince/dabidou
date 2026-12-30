@@ -125,6 +125,7 @@ def default_project_state() -> Dict[str, Any]:
         "in_probation": False,
         "laziness_streak": 0,
         "auto_slap": True,
+        "theatrical": False,
         "self_reward": True,
         "self_reward_tasks": [],
         "events": [],
@@ -162,6 +163,7 @@ def normalize_project(raw: Any) -> Dict[str, Any]:
     base["in_probation"] = bool(base["in_probation"])
     base["laziness_streak"] = max(0, int(base["laziness_streak"]))
     base["auto_slap"] = bool(base["auto_slap"])
+    base["theatrical"] = bool(base["theatrical"])
     base["self_reward"] = bool(base["self_reward"])
     base["self_reward_tasks"] = list(base["self_reward_tasks"])[-MAX_TASKS:]
     base["events"] = list(base["events"])[-MAX_EVENTS:]
@@ -340,3 +342,48 @@ def archive_old_session_buckets(data: Dict[str, Any], max_buckets: int = MAX_SES
     summary["last_archived_at"] = now_iso()
     return totals
 
+
+
+def hook_sync_path(state_file: Path) -> Path:
+    return state_file.with_name(state_file.name + ".hooksync.json")
+
+
+def _write_sync_atomic(path: Path, data: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def read_hook_sync_digest(state_file: Path, skey: str) -> Optional[str]:
+    hf = hook_sync_path(state_file)
+    if not hf.exists():
+        return None
+    try:
+        d = json.loads(hf.read_text(encoding="utf-8"))
+        ent = (d.get("sessions") or {}).get(skey) if isinstance(d, dict) else None
+        return ent.get("digest") if isinstance(ent, dict) else None
+    except (ValueError, OSError):
+        return None
+
+
+def write_hook_sync_digest(state_file: Path, skey: str, digest: str) -> None:
+    hf = hook_sync_path(state_file)
+    with state_lock(hf, exclusive=True, create=True):
+        raw = {}
+        if hf.exists():
+            try:
+                loaded = json.loads(hf.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    raw = loaded
+            except (ValueError, OSError):
+                raw = {}
+        sessions = raw.get("sessions") if isinstance(raw.get("sessions"), dict) else {}
+        if digest:
+            sessions[skey] = {"digest": digest, "ts": now_iso()}
+        else:
+            sessions.pop(skey, None)
+        if len(sessions) > 50:
+            for k in sorted(sessions.keys(), key=lambda k: str(sessions[k].get("ts", "")))[:len(sessions) - 50]:
+                sessions.pop(k, None)
+        _write_sync_atomic(hf, {"sessions": sessions})

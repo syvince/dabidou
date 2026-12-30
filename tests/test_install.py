@@ -58,6 +58,11 @@ class InstallTestCase(unittest.TestCase):
             self.assertTrue((d / "scripts" / "ledger_core" / "grants.py").is_file())
             self.assertTrue(os.access(d / "scripts" / "ledger.py", os.X_OK))
             self.assertTrue((d / "references" / "rubric.md").is_file())
+            self.assertTrue((d / "references" / "longchang.md").is_file())
+            self.assertEqual(
+                (d / "references" / "longchang.md").read_bytes(),
+                (ROOT / "references" / "longchang.md").read_bytes(),
+            )
             self.assertTrue((d / ".dabi-dou-install.json").is_file())
 
             # Each skill dir works standalone from a foreign cwd (no repo needed).

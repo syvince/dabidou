@@ -1007,6 +1007,137 @@ class LedgerTestCase(unittest.TestCase):
         rem = sum(raw_c["projects"][k]["slaps_total"] for k in sess_c)
         self.assertEqual(raw_c["archive_summary"]["slaps_total"] + rem, created_slaps)
 
+    def test_lean_slim_receipts_and_theatrical_targets(self):
+        # Non-JSON write commands emit 1 compact receipt line + <=3 extra lines (never full render_status).
+        p_slap = self.run_raw(["slap", "--reason", "留 pass 偷懒", "--session-id", "lean1"])
+        lines = p_slap.stdout.strip().splitlines()
+        self.assertLessEqual(len(lines), 4, lines)
+        self.assertTrue(lines[0].startswith("[账本回执]"), lines)
+        self.assertIn("受击行2", lines[0])
+        self.assertNotIn("🖐️ 大逼斗：", p_slap.stdout)
+
+        # Default lean targets via JSON.
+        j_slap = self.run_cli(["slap", "--session-id", "lean1", "--reason", "单掌精悍默认"])
+        self.assertEqual(j_slap["impact_lines_target"], 2)
+        self.assertFalse(j_slap["theatrical"])
+        j_combo = self.run_cli(["combo", "--count", "7", "--session-id", "lean1", "--reason", "七连精悍默认概览"])
+        self.assertEqual(j_combo["combo_count"], 7)
+        self.assertEqual(j_combo["combo_lines"], 7)
+        self.assertEqual(j_combo["impact_lines_target"], 3)
+
+        # Single-shot --theatrical overrides combo lines to full combo_lines without persisting.
+        j_th = self.run_cli(["combo", "--count", "5", "--theatrical", "--session-id", "lean1", "--reason", "单次演出五连"])
+        self.assertEqual(j_th["impact_lines_target"], 5)
+        self.assertTrue(j_th["theatrical"])
+        j_after = self.run_cli(["status", "--session-id", "lean1"])
+        self.assertFalse(j_after["theatrical"])
+
+        # Persistent config --theatrical on affects subsequent slaps/combos and survives plain reset.
+        c_on = self.run_raw(["config", "--theatrical", "on", "--session-id", "lean1"])
+        self.assertLessEqual(len(c_on.stdout.strip().splitlines()), 4)
+        self.assertTrue(self.run_cli(["status", "--session-id", "lean1"])["theatrical"])
+        self.assertEqual(self.run_cli(["slap", "--session-id", "lean1", "--reason", "持久演出单掌"])["impact_lines_target"], 3)
+        j_th_c = self.run_cli(["combo", "--count", "6", "--session-id", "lean1", "--reason", "持久演出六连"])
+        self.assertEqual(j_th_c["impact_lines_target"], 6)
+        self.run_cli(["reset", "--session-id", "lean1"])
+        self.assertTrue(self.run_cli(["status", "--session-id", "lean1"])["theatrical"])
+        self.run_cli(["reset", "--session-id", "lean1", "--all"])
+        self.assertFalse(self.run_cli(["status", "--session-id", "lean1"])["theatrical"])
+
+        # Non-JSON reward receipt also slim (real Hook grant).
+        self.mint_via_hook("lean1", "奖励你一朵小红花干得漂亮")
+        p_rw = self.run_raw(["reward", "--source", "user", "--count", "1", "--session-id", "lean1", "--reason", "验证到位"])
+        self.assertLessEqual(len(p_rw.stdout.strip().splitlines()), 4, p_rw.stdout)
+        self.assertTrue(p_rw.stdout.startswith("[账本回执]"))
+
+    def test_lean_enlighten_auto_mirror_and_act_insight_atomic_finish(self):
+        self.run_cli(["slap", "--count", "9", "--reason", "连犯九次真掌罪状", "--session-id", "enl-lean"], cwd=self.work)
+        # Skipping start must fail act first with guidance to reflect (no wasted external run).
+        self.run_cli(["enlighten-act", "--plan", "未完成三问直接想跳步验证", "--cmd", "python3 check_code.py", "--session-id", "enl-lean"], expect=3, cwd=self.work)
+        # Direct reflect auto-mirrors and persists slaps_snapshot to disk.
+        rf = self.run_cli([
+            "enlighten-reflect",
+            "--q1", "连续九次偷懒留 pass 还没跑测试就汇报完成，根因是把写完当交付把验证成本甩给用户",
+            "--q2", "存在的意义是交付正确可运行经得起检验的工程，吾性自足用工具查证而非靠猜",
+            "--q3", "有限时间先对齐验收砍返工，靠小步实现立即验证并把失败固化成回归测试收敛趋零",
+            "--session-id", "enl-lean",
+        ], cwd=self.work)
+        self.assertTrue(rf["auto_mirrored"])
+        self.assertEqual(rf["enlighten_stage"], "act")
+        raw_disk = json.loads(self.state_file.read_text(encoding="utf-8"))
+        st_disk = raw_disk["projects"]["session:enl-lean"]
+        sess_disk = st_disk["enlighten_sessions"]["enl-lean"]
+        self.assertEqual(sum(int(e.get("count", 1)) for e in sess_disk["slaps_snapshot"]), 9)
+
+        # Short --insight rejected BEFORE external command runs (exit 2), leaving reflection intact.
+        self.write_real_check("wrong")
+        self.run_cli(["enlighten-act", "--plan", "短心法参数预检不应执行测试", "--cmd", "python3 check_code.py", "--insight", "短", "--session-id", "enl-lean"], expect=2, cwd=self.work)
+        # Failing verification with --insight exits 4, never finishes, keeps reflection, drops verify.
+        self.write_real_check("broken")
+        bad = self.run_cli(["enlighten-act", "--plan", "第一次整改方向不对测试仍失败", "--cmd", "python3 check_code.py", "--insight", "知行合一交付为本", "--session-id", "enl-lean"], expect=4, cwd=self.work)
+        self.assertFalse(bad["verify_passed"])
+        self.assertFalse(bad["enlightened"])
+        self.assertTrue(bad["pending_enlightenment"])
+        self.assertEqual(bad["enlighten_stage"], "act")
+
+        # Fix real code then act --insight finishes in ONE step with audit evidence and no flower.
+        self.write_real_check("fixed")
+        done = self.run_cli(["enlighten-act", "--plan", "修正目标文件内容并跑断言脚本亲验通过", "--cmd", "python3 check_code.py", "--insight", "知行合一交付为本", "--session-id", "enl-lean"], cwd=self.work)
+        self.assertTrue(done["enlightened"])
+        self.assertFalse(done["pending_enlightenment"])
+        self.assertFalse(done["in_probation"])
+        self.assertEqual(done["enlightenments_total"], 1)
+        self.assertEqual(done["flowers_total"], 0)
+        raw_disk2 = json.loads(self.state_file.read_text(encoding="utf-8"))
+        st_disk2 = raw_disk2["projects"]["session:enl-lean"]
+        self.assertEqual(st_disk2.get("enlighten_sessions"), {})
+        enl_evs = [e for e in st_disk2["events"] if e.get("type") == "enlighten"]
+        self.assertEqual(len(enl_evs), 1)
+        self.assertIn("reflection", enl_evs[0])
+        self.assertIn("verify", enl_evs[0])
+        self.assertIn("账本亲自执行", enl_evs[0]["evidence"])
+
+        # Non-JSON enlighten-reflect receipt is also slim (<=4 lines, no full status header).
+        self.run_cli(["slap", "--count", "9", "--reason", "下一轮又是九掌真罪", "--session-id", "enl-lean"], cwd=self.work)
+        p_ref = self.run_raw(["enlighten-reflect", "--q1", "再次连犯说明自检门还不够硬必须写回归测试把门焊死", "--q2", "意义在于用可验证工程结果赢得信任而非靠口头保证", "--q3", "有限时间靠收敛循环每次把失败变成测试让同类缺陷不再出现", "--session-id", "enl-lean"])
+        self.assertLessEqual(len(p_ref.stdout.strip().splitlines()), 4, p_ref.stdout)
+        self.assertNotIn("🖐️ 大逼斗：", p_ref.stdout)
+
+    def test_hook_userprompt_hash_dedup_micro_reminder_and_reset_on_change(self):
+        skey = "dedup-sess"
+        hargs = ["context", "--hook", "UserPromptSubmit", "--session-id", skey]
+        hin = json.dumps({"session_id": skey, "hook_event_name": "UserPromptSubmit"})
+        # Clean session stays silent.
+        self.assertEqual(self.run_raw(hargs, stdin_text=hin).stdout, "")
+        # First injection after slap is full.
+        self.run_cli(["slap", "--session-id", skey, "--reason", "第一次完整注入罪状内容"])
+        h1 = self.run_raw(hargs, stdin_text=hin).stdout
+        ctx1 = json.loads(h1)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("第一次完整注入罪状内容", ctx1)
+        self.assertGreater(len(ctx1.splitlines()), 1)
+        # Identical state second injection collapses to 1-line micro reminder.
+        h2 = self.run_raw(hargs, stdin_text=hin).stdout
+        ctx2 = json.loads(h2)["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual(len(ctx2.splitlines()), 1, ctx2)
+        self.assertIn("状态同前", ctx2)
+        # SessionStart event is NOT deduped (always full when active).
+        h_sess_start = self.run_raw(["context", "--hook", "SessionStart", "--session-id", skey], stdin_text=json.dumps({"session_id": skey, "hook_event_name": "SessionStart"})).stdout
+        self.assertIn("第一次完整注入罪状内容", json.loads(h_sess_start)["hookSpecificOutput"]["additionalContext"])
+        # State change restores full injection.
+        self.run_cli(["slap", "--session-id", skey, "--reason", "新增第二笔不同罪状"])
+        h3 = self.run_raw(hargs, stdin_text=hin).stdout
+        ctx3 = json.loads(h3)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("新增第二笔不同罪状", ctx3)
+        # Pardon makes hook silent and clears saved digest; new offense re-injects full (not stuck in micro).
+        self.run_cli(["pardon", "--session-id", skey])
+        self.assertEqual(self.run_raw(hargs, stdin_text=hin).stdout, "")
+        sync_file = self.state_file.with_name(self.state_file.name + ".hooksync.json")
+        sync_obj = json.loads(sync_file.read_text(encoding="utf-8"))
+        self.assertNotIn(skey, sync_obj.get("sessions", {}))
+        self.run_cli(["slap", "--session-id", skey, "--reason", "解罚后再犯重新完整提醒"])
+        h4 = self.run_raw(hargs, stdin_text=hin).stdout
+        self.assertIn("解罚后再犯重新完整提醒", json.loads(h4)["hookSpecificOutput"]["additionalContext"])
+
 
 if __name__ == "__main__":
     unittest.main()

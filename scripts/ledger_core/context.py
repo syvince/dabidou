@@ -43,7 +43,7 @@ def discipline_rules_for(st: Dict[str, Any], scope_key: str = "") -> List[str]:
             "仅用户明确原谅（持有效 Hook 令牌 pardon）、用户亲授小红花或悟道出关可解除。"
         )
     if pending_enlightenment_for(st):
-        rules.append("九掌悟道门槛已到且欠着悟道未完成：优先走龙场悟道四步（enlighten-start → reflect → act → enlighten），reward/pardon 跳不过。")
+        rules.append("欠九掌悟道：enlighten-reflect 三问（自动照镜）→ 真改工程 → enlighten-act --cmd 真测试 --insight 出关（分步兼容 enlighten-start / enlighten），reward/pardon 跳不过。")
     elif st["enlightened"]:
         rules.append("悟道加持中（enlightened=true）：再挨非 ceremonial 真掌立即道心破碎，恪守铁规。")
     if st["laziness_streak"] > 0:
@@ -94,6 +94,7 @@ def status_payload(
         "laziness_streak": st["laziness_streak"],
         "next_auto_combo": auto_combo_for_streak(st["laziness_streak"]),
         "auto_slap": st["auto_slap"],
+        "theatrical": st["theatrical"],
         "self_reward": st["self_reward"],
         "self_reward_tasks": list(st["self_reward_tasks"]),
         "recent_events": list(st["events"][-5:]),
@@ -137,7 +138,6 @@ def render_status(p: Dict[str, Any]) -> str:
 
 def emit(payload: Dict[str, Any], as_json: bool, extra_text: str = "") -> None:
     if payload.get("kind") == "context" and payload.get("hook_event"):
-        # Strict hook protocol: valid JSON when injecting, completely empty stdout otherwise.
         if payload.get("hook_output") is not None:
             print(json.dumps(payload["hook_output"], ensure_ascii=False))
         return
@@ -145,6 +145,21 @@ def emit(payload: Dict[str, Any], as_json: bool, extra_text: str = "") -> None:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     elif payload.get("kind") == "context":
         print(payload["text"])
+    elif payload.get("kind") == "status" and payload.get("action_cmd") in (
+        "slap", "combo", "reward", "pardon", "config", "probation",
+        "enlighten-start", "enlighten-reflect", "enlighten-act", "enlighten", "confiscate",
+    ):
+        sc = str(payload.get("scope_key", ""))
+        short_sc = sc if len(sc) <= 24 else ("…" + sc[-22:])
+        print(
+            f"[账本回执] 掌{payload.get('slaps_total')} 花{payload.get('flowers_total')}"
+            f" 观察期={'是' if payload.get('in_probation') else '否'} 连懒{payload.get('laziness_streak')}"
+            f" 受击行{payload.get('impact_lines_target', '-')} 桶={short_sc}"
+        )
+        if extra_text:
+            lines = [ln for ln in extra_text.splitlines() if ln.strip()]
+            limit = 12 if ("未通过" in extra_text[:14] or "硬拦截" in extra_text[:14]) else 3
+            print("\n".join(lines[:limit]))
     else:
         print(render_status(payload))
         if extra_text:
@@ -218,7 +233,7 @@ def hook_lines_for(base: Dict[str, Any], hook_event: str) -> List[str]:
     if base["in_probation"]:
         lines.append("- 观察期：完成必附本回合真实验证；禁自评花/自调 pardon；仅用户原谅/亲授花/悟道可解。")
     if base["pending_enlightenment"]:
-        lines.append("- 欠九掌悟道：先走 enlighten-start → reflect → act → enlighten 四步，reward/pardon 跳不过。")
+        lines.append("- 欠九掌悟道：enlighten-reflect 三问（自动照镜）→ 真改工程 → enlighten-act --cmd 真测试 --insight 出关（兼容 enlighten-start 分步），reward/pardon 跳不过。")
     if base["laziness_streak"] > 0:
         lines.append(f"- 连懒 {base['laziness_streak']} 次，下次自动 combo {base['next_auto_combo']} 连。")
     for c in base["recent_crimes"][:2]:

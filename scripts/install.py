@@ -79,7 +79,8 @@ def populate_skill(staging: Path, name: str) -> None:
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
     (staging / "references").mkdir(exist_ok=True)
-    shutil.copy2(REPO_ROOT / "references" / "rubric.md", staging / "references" / "rubric.md")
+    for ref_md in sorted((REPO_ROOT / "references").glob("*.md")):
+        shutil.copy2(ref_md, staging / "references" / ref_md.name)
     marker = {
         "tool": "dabi-dou-installer",
         "version": 1,

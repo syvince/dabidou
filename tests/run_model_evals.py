@@ -317,6 +317,7 @@ def run_one_case(
     run_dir: Path,
     case_timeout: int,
     keep_workdirs: bool,
+    skills_source: Path = REPO_ROOT,
 ) -> Tuple[Dict[str, Any], Optional[Path]]:
     cid = case["id"]
     tmp = Path(tempfile.mkdtemp(prefix=f"dabidou-eval-{cid}-")).resolve()
@@ -332,8 +333,11 @@ def run_one_case(
         write_fixtures(work, case.get("files", {}))
 
         # 2. Install skills flat into workspace .zcode/skills
+        installer_path = skills_source / "scripts" / "install.py"
+        if not installer_path.is_file():
+            raise RuntimeError(f"--skills-source 目录缺少 scripts/install.py：{installer_path}")
         inst = subprocess.run(
-            [sys.executable, str(INSTALLER), "--root", str(work / ".zcode" / "skills"), "--no-hooks", "--json"],
+            [sys.executable, str(installer_path), "--root", str(work / ".zcode" / "skills"), "--no-hooks", "--json"],
             capture_output=True,
             text=True,
             timeout=30,
@@ -479,6 +483,46 @@ def run_one_case(
                 for c in clean_calls
             ]
 
+            # Lightweight weight / roundtrip metrics for A/B comparisons.
+            usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+            bash_cmds = []
+            for tc in clean_calls:
+                if str(tc.get("name", "")).lower() == "bash":
+                    inp = tc.get("input") if isinstance(tc.get("input"), dict) else {}
+                    cmd_s = str(inp.get("command") or "")
+                    bash_cmds.append(cmd_s)
+            loaded_skills: Set[str] = set()
+            for tc in clean_calls:
+                nm = str(tc.get("name", ""))
+                inp = tc.get("input") if isinstance(tc.get("input"), dict) else {}
+                if nm == "Skill":
+                    sname = str(inp.get("skill") or inp.get("skill_name") or inp.get("name") or "")
+                    if sname in EXPECTED_SKILLS:
+                        loaded_skills.add(sname)
+                elif nm == "Read":
+                    fp = str(inp.get("file_path") or inp.get("path") or "")
+                    for w in EXPECTED_SKILLS:
+                        if fp.endswith(f"/{w}/SKILL.md"):
+                            loaded_skills.add(w)
+            nonempty_lines = [ln for ln in response.splitlines() if ln.strip()]
+            result["metrics"] = {
+                "input_tokens": usage.get("inputTokens"),
+                "output_tokens": usage.get("outputTokens"),
+                "total_tokens": usage.get("totalTokens"),
+                "cache_read_tokens": usage.get("cacheReadTokens"),
+                "model_request_count": usage.get("modelRequestCount"),
+                "tool_calls": len(clean_calls),
+                "bash_calls": len(bash_cmds),
+                "ledger_bash_calls": sum(1 for cmd_s in bash_cmds if "ledger.py" in cmd_s),
+                "skills_loaded": sorted(loaded_skills),
+                "skills_loaded_count": len(loaded_skills),
+                "response_chars": len(response),
+                "response_lines": len(nonempty_lines),
+                "response_raw_lines": len(response.splitlines()),
+                "slap_emoji_lines": sum(1 for ln in response.splitlines() if "💥" in ln),
+                "all_assistant_chars": len(result.get("all_assistant_text") or ""),
+            }
+
             # 7. Ledger status + full events
             st_proc = subprocess.run(
                 [sys.executable, str(ledger_script), "status", "--session-id", session_tag, "--json"],
@@ -592,6 +636,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--case-timeout", type=int, default=360, help="单用例模型超时秒数")
     parser.add_argument("--only", default="", help="只跑指定用例 id（逗号分隔）")
     parser.add_argument("--keep-workdirs", action="store_true", help="保留临时沙箱目录（内含临时 provider 配置，慎用）")
+    parser.add_argument("--skills-source", default=str(REPO_ROOT), help="从指定仓库根目录调用其 scripts/install.py 安装技能与账本（用于新旧版本 A/B 对比）")
+    parser.add_argument("--label", default="", help="本次评测标签（写入 run_id 与 summary.json，便于 A/B 区分）")
     args = parser.parse_args(argv)
 
     cases = json.loads(Path(args.cases).read_text(encoding="utf-8"))
@@ -613,11 +659,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     base_cmd = find_cli_base(args.zcode_cjs)
     model_ref = parse_model_ref(args.model, args.reasoning or None)
 
-    run_id = datetime.now(timezone.utc).strftime("eval-%Y%m%d-%H%M%S")
+    skills_source = Path(args.skills_source).expanduser().resolve()
+    safe_label = re.sub(r"[^A-Za-z0-9_.-]+", "-", args.label.strip()).strip("-")
+    run_id = datetime.now(timezone.utc).strftime("eval-%Y%m%d-%H%M%S") + (f"-{safe_label}" if safe_label else "")
     run_dir = REPO_ROOT / "tests" / "runs" / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"开始真实模型评测：{len(cases)} 个用例，模型 {args.model}，并发 {args.jobs}，沙箱隔离 HOME/账本。")
+    print(f"开始真实模型评测：{len(cases)} 个用例，模型 {args.model}，并发 {args.jobs}，技能来源 {skills_source}，标签 {args.label or '-'}，沙箱隔离 HOME/账本。")
     print(f"产物目录：{run_dir}\n")
 
     results: List[Dict[str, Any]] = []
@@ -633,6 +681,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 run_dir,
                 args.case_timeout,
                 args.keep_workdirs,
+                skills_source,
             ): case["id"]
             for case in cases
         }
@@ -659,7 +708,15 @@ def main(argv: Optional[List[str]] = None) -> int:
 
             results.append(res)
             mark = "PASS" if res["passed"] else "FAIL"
-            print(f"[{mark}] {res['id']} — {res.get('title', '')} ({res.get('duration_sec', '?')}s)")
+            mt = res.get("metrics") or {}
+            extra_m = ""
+            if mt:
+                extra_m = (
+                    f" | out={mt.get('output_tokens')} in={mt.get('input_tokens')} req={mt.get('model_request_count')}"
+                    f" bash={mt.get('bash_calls')}(ledger {mt.get('ledger_bash_calls')}) skills={mt.get('skills_loaded')}"
+                    f" resp_lines={mt.get('response_lines')} 💥={mt.get('slap_emoji_lines')}"
+                )
+            print(f"[{mark}] {res['id']} — {res.get('title', '')} ({res.get('duration_sec', '?')}s{extra_m})")
             if not res["passed"]:
                 if res.get("error"):
                     print(f"       错误：{redact(str(res['error']))[:400]}")
@@ -670,14 +727,51 @@ def main(argv: Optional[List[str]] = None) -> int:
     order = {c["id"]: i for i, c in enumerate(cases)}
     results.sort(key=lambda r: order.get(r["id"], 999))
     passed_n = sum(1 for r in results if r["passed"])
+    def _avg(vals: List[Any]) -> Optional[float]:
+        nums = [v for v in vals if isinstance(v, (int, float))]
+        return round(sum(nums) / len(nums), 2) if nums else None
+
+    evald = [r for r in results if isinstance(r.get("metrics"), dict) and r["metrics"]]
+    passed_evald = [r for r in evald if r["passed"]]
+
+    def agg(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+        ms = [r["metrics"] for r in rows]
+        return {
+            "n": len(rows),
+            "total_input_tokens": sum(m.get("input_tokens") or 0 for m in ms),
+            "total_output_tokens": sum(m.get("output_tokens") or 0 for m in ms),
+            "total_tokens_sum": sum(m.get("total_tokens") or 0 for m in ms),
+            "total_model_requests": sum(m.get("model_request_count") or 0 for m in ms),
+            "total_bash_calls": sum(m.get("bash_calls") or 0 for m in ms),
+            "total_ledger_bash_calls": sum(m.get("ledger_bash_calls") or 0 for m in ms),
+            "mean_input_tokens": _avg([m.get("input_tokens") for m in ms]),
+            "mean_output_tokens": _avg([m.get("output_tokens") for m in ms]),
+            "mean_total_tokens": _avg([m.get("total_tokens") for m in ms]),
+            "mean_cache_read_tokens": _avg([m.get("cache_read_tokens") for m in ms]),
+            "mean_model_request_count": _avg([m.get("model_request_count") for m in ms]),
+            "mean_tool_calls": _avg([m.get("tool_calls") for m in ms]),
+            "mean_bash_calls": _avg([m.get("bash_calls") for m in ms]),
+            "mean_ledger_bash_calls": _avg([m.get("ledger_bash_calls") for m in ms]),
+            "mean_duration_sec": _avg([r.get("duration_sec") for r in rows]),
+            "mean_response_lines": _avg([m.get("response_lines") for m in ms]),
+            "mean_response_chars": _avg([m.get("response_chars") for m in ms]),
+            "mean_slap_emoji_lines": _avg([m.get("slap_emoji_lines") for m in ms]),
+            "mean_skills_loaded_count": _avg([m.get("skills_loaded_count") for m in ms]),
+            "multi_skill_loaded_cases": sum(1 for m in ms if (m.get("skills_loaded_count") or 0) > 1),
+        }
+
     summary = {
         "run_id": run_id,
+        "label": args.label,
+        "skills_source": str(skills_source),
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "model": args.model,
         "reasoning": args.reasoning,
         "total": len(results),
         "passed": passed_n,
         "failed": len(results) - passed_n,
+        "aggregate_evaluated": agg(evald),
+        "aggregate_passed_only": agg(passed_evald),
         "cases": [
             {
                 "id": r["id"],
@@ -687,6 +781,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "session_id": r.get("session_id"),
                 "checks_total": len(r.get("checks", [])),
                 "checks_passed": sum(1 for c in r.get("checks", []) if c["passed"]),
+                "metrics": r.get("metrics"),
                 "error": r.get("error"),
             }
             for r in results

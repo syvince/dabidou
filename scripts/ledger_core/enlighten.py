@@ -33,19 +33,17 @@ def enlighten_next_hint(st: Dict[str, Any], sess: Optional[Dict[str, Any]] = Non
     s = sess if sess is not None else st.get("enlighten_session")
     if not pending_enlightenment_for(st) and not s:
         return ""
-    if not isinstance(s, dict):
-        return "下一步：运行 ledger.py enlighten-start（照镜入道，领取真实罪状快照）"
-    if not s.get("reflection"):
+    if not isinstance(s, dict) or not s.get("reflection"):
         return (
-            '下一步：完成龙场三问后运行 ledger.py enlighten-reflect --q1 "<何以做出差劲工程+根因(≥15字)>" '
-            '--q2 "<存在意义(≥15字)>" --q3 "<有限时间如何无限好(≥15字)>"'
+            '下一步：运行 ledger.py enlighten-reflect --q1 "<根因≥15字>" --q2 "<意义≥15字>" --q3 "<有限与无限≥15字>"'
+            '（自动内部照镜；也可先运行 enlighten-start）'
         )
     if not s.get("verify"):
         return (
-            '下一步：先用工具真改工程，再运行 ledger.py enlighten-act --plan "<具体整改内容>" '
-            '--cmd "<真实测试/构建命令，如 python3 -m unittest -v 或 pytest -q>"（由账本亲自执行验收）'
+            '下一步：真改工程后运行 ledger.py enlighten-act --plan "<整改>" --cmd "<真实测试>" '
+            '--insight "<心法>"（实测通过即一步出关；也可分步再 enlighten）'
         )
-    return '下一步：验证已真绿，运行 ledger.py enlighten --insight "<凝练心法>" 出关'
+    return '下一步：运行 ledger.py enlighten --insight "<心法>" 出关'
 
 
 def validate_act_command(cmd: str) -> str:
@@ -135,3 +133,38 @@ def run_verification_command(cmd: str, timeout_sec: int, cwd_path: Path) -> Dict
         "ts": now_iso(),
     }
 
+
+from .state import record_event, now_iso, ENLIGHTENMENT_INTERVAL, EXIT_USAGE, LedgerError  # noqa: E402
+
+
+def apply_enlighten_finish(st: Dict[str, Any], sess: Dict[str, Any], insight: str, skey: str) -> Tuple[str, Dict[str, Any]]:
+    """Shared atomic completion for both `enlighten` and `enlighten-act --insight`."""
+    if not pending_enlightenment_for(st) or not isinstance(sess, dict) or not sess.get("reflection") or not sess.get("verify"):
+        raise LedgerError("知行合一未完成，不准出关（缺反思或账本实测通过凭证）。" + enlighten_next_hint(st, sess if isinstance(sess, dict) else None), EXIT_RULE)
+    insight = (insight or "").strip()
+    if len(insight) < 4:
+        raise LedgerError("出关须给一句凝练的悟道心法（--insight，至少 4 字）。", EXIT_USAGE)
+    reflection = sess["reflection"]
+    verify = sess["verify"]
+    merged_out = (verify["stdout_tail"] + ("\n" + verify["stderr_tail"] if verify["stderr_tail"] else "")).strip()[-300:]
+    evidence = (
+        f"账本亲自执行 `{verify['cmd']}` 实测退出码 {verify['exit_code']}（期望 {verify['expected_exit']}），"
+        f"耗时 {verify['duration_sec']}s；整改内容：{verify['plan']}；真实输出尾部：{merged_out}"
+    )
+    st["enlightenments_total"] = st["real_slaps_total"] // ENLIGHTENMENT_INTERVAL
+    st["enlightened"] = True
+    st["last_insight"] = insight
+    st["enlighten_sessions"] = {}
+    st["enlighten_session"] = None
+    st["in_probation"] = False
+    st["unresolved_slaps"] = 0
+    st["laziness_streak"] = 0
+    record_event(
+        st, "enlighten", "self", st["real_slaps_total"], reason=insight, evidence=evidence,
+        extra={"reflection": reflection, "verify": verify, "session_key": skey},
+    )
+    msg = (
+        f"🪷 悟道出关完成（第 {st['enlightenments_total']} 次）：账本亲自实测 `{verify['cmd']}` 退出码 {verify['exit_code']}，"
+        f"观察期与连击已清零，进入悟道加持（再挨真掌道心破碎），未发小红花（flowers={st['flowers_total']}）。"
+    )
+    return msg, {"longchang_triggered": False, "verify_passed": True}

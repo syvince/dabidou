@@ -49,6 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_slap.add_argument("--reason", default="")
     p_slap.add_argument("--source", choices=["user", "self"], default="user")
     p_slap.add_argument("--severity", type=int, choices=[1, 2, 3], default=1)
+    p_slap.add_argument("--theatrical", action="store_true", help="本次按完整大戏行数输出受击（默认精悍 2 行）")
     p_slap.add_argument(
         "--ceremonial",
         action="store_true",
@@ -61,6 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_combo.add_argument("--source", choices=["user", "self"], default="user")
     p_combo.add_argument("--severity", type=int, choices=[1, 2, 3], default=2)
     p_combo.add_argument("--ceremonial", action="store_true", help="形式连击：只累计次数，不进观察期")
+    p_combo.add_argument("--theatrical", action="store_true", help="本次写满 combo_lines 行受击大戏（默认精悍最多 3 行）")
 
     p_reward = sub.add_parser("reward", parents=[common], help="奖励小红花并解除观察期")
     p_reward.add_argument("--count", type=positive_count, default=1)
@@ -86,6 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_act.add_argument("--cmd", default="", help="要由账本亲自执行的真实验证命令（如 python3 -m unittest -v 或 pytest -q）")
     p_act.add_argument("--expect-exit", type=int, default=0, help="期望退出码（默认 0 表示全部通过）")
     p_act.add_argument("--timeout", type=timeout_seconds, default=120, help="命令超时秒数（5-600，默认 120）")
+    p_act.add_argument("--insight", default="", help="可选：实测全绿时在本调用内直接完成出关心法，省一次 Bash 往返")
 
     p_enl = sub.add_parser("enlighten", parents=[common], help="悟道第 4 步：出关（须已完成 reflect 与账本实测通过的 act）")
     p_enl.add_argument("--insight", default="", help="凝练的悟道心法（必填）")
@@ -103,6 +106,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg = sub.add_parser("config", parents=[common], help="开关自动惩戒/自律授花")
     p_cfg.add_argument("--auto-slap", type=on_off, default=None)
     p_cfg.add_argument("--self-reward", type=on_off, default=None)
+    p_cfg.add_argument("--theatrical", dest="theatrical_cfg", type=on_off, default=None, help="持久开关完整大戏受击行数（默认精悍省 token）")
 
     return parser
 

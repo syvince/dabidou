@@ -132,17 +132,38 @@ class SkillFilesTest(unittest.TestCase):
         self.assertIn("糖不", slap_skill)
 
     def test_colloquial_triggers_front_loaded_in_descriptions(self):
-        for rel in ("SKILL.md", "big-slap/SKILL.md"):
-            text = (ROOT / rel).read_text(encoding="utf-8")
-            _, desc = [l for l in text.splitlines() if l.startswith("description: ")][0].split(":", 1)
-            desc = desc.strip()
-            self.assertIn("掌嘴", desc)
-            self.assertIn("欠抽", desc)
-            self.assertIn("斜杠", desc)
-            self.assertLess(len(desc), 240)
-        root_txt = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("口语自然触发", root_txt)
-        self.assertIn("夹带", root_txt)
+        slap_text = (ROOT / "big-slap/SKILL.md").read_text(encoding="utf-8")
+        desc = [l for l in slap_text.splitlines() if l.startswith("description: ")][0].split(":", 1)[1].strip()
+        self.assertIn("掌嘴", desc)
+        self.assertIn("欠抽", desc)
+        self.assertIn("斜杠", desc)
+        self.assertLess(len(desc), 240)
+        # Root dabi-dou is a slim ledger-admin entry: must NOT steal ordinary slap triggers in its description.
+        root_text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        root_desc = [l for l in root_text.splitlines() if l.startswith("description: ")][0].split(":", 1)[1].strip()
+        self.assertIn("big-slap", root_desc)
+        self.assertIn("little-red-flower", root_desc)
+        for steal_word in ("掌嘴", "欠抽", "狠狠抽"):
+            self.assertNotIn(steal_word, root_desc)
+        self.assertIn("口语自然触发", root_text)
+        self.assertIn("夹带", root_text)
+
+    def test_lean_bodies_and_on_demand_references(self):
+        # Ordinary slap loads at most one slim skill body; long ceremony & PUA library stay on-demand.
+        slap_body = (ROOT / "big-slap/SKILL.md").read_bytes()
+        self.assertLess(len(slap_body), 16000, f"big-slap body too heavy: {len(slap_body)} bytes")
+        root_body = (ROOT / "SKILL.md").read_bytes()
+        self.assertLess(len(root_body), 10000, f"root SKILL.md body too heavy: {len(root_body)} bytes")
+        flower_body = (ROOT / "little-red-flower/SKILL.md").read_bytes()
+        self.assertLess(len(flower_body), 8000, f"little-red-flower body too heavy: {len(flower_body)} bytes")
+        self.assertTrue((ROOT / "references" / "longchang.md").is_file())
+        slap_txt = (ROOT / "big-slap/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("longchang.md", slap_txt)
+        self.assertIn("impact_lines_target", slap_txt)
+        self.assertIn("--theatrical", slap_txt)
+        self.assertIn("--insight", slap_txt)
+        inst_src = (ROOT / "scripts" / "install.py").read_text(encoding="utf-8")
+        self.assertIn('glob("*.md")', inst_src)
 
     def test_reflection_and_bounded_initiative_present(self):
         for rel in ("SKILL.md", "big-slap/SKILL.md", "references/rubric.md", "README.md"):
