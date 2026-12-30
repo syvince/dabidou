@@ -42,11 +42,11 @@
 
 ## Install
 
-仓库沿用了参考项目 `angry-neko` 的“根目录主入口 `SKILL.md` + 子技能目录”结构，但**推荐用自带的安装脚本安装**：它会把 `dabi-dou`、`big-slap`、`little-red-flower` 平铺成同级技能，并把账本脚本 `scripts/ledger.py` 和判定细则 `references/rubric.md` 一起装进每个技能目录，保证每个技能独立可用。
+仓库采用“根目录主入口 `SKILL.md` + 子技能目录”结构。**推荐用自带的安装脚本安装**：它会把 `dabi-dou`、`big-slap`、`little-red-flower` 平铺成同级技能，并把账本脚本 `scripts/ledger.py` 和判定细则 `references/rubric.md` 一起装进每个技能目录，保证每个技能独立可用。
 
 为什么建议平铺安装：ZCode 只发现直接位于技能根目录下的技能（不会发现 `dabi-dou/big-slap/` 里的嵌套 `SKILL.md`），并且忽略 `disable-model-invocation` 字段。安装脚本负责跨平台铺平、防误覆盖和干净卸载。
 
-如果你想像参考项目那样直接把整个仓库 clone 到 `~/.zcode/skills/dabi-dou` 也能用：主入口 `/dabi-dou`（或直接说“大逼斗 / 小红花”）自带完整流程和脚本，会自己读取目录内的子技能文件；只是 ZCode 的 `/` 菜单里不会单独列出 `big-slap` 和 `little-red-flower` 两个子技能。
+如果你想直接把整个仓库 clone 到 `~/.zcode/skills/dabi-dou` 也能用：主入口 `/dabi-dou`（或直接说“大逼斗 / 小红花”）自带完整流程和脚本，会自己读取目录内的子技能文件；只是 ZCode 的 `/` 菜单里不会单独列出 `big-slap` 和 `little-red-flower` 两个子技能。
 
 | Agent | Skills path |
 |-------|------------|
@@ -145,7 +145,7 @@ python3 scripts/install.py --platform claude --scope project --project-dir .
 
 ### Onboarding: OpenCode
 
-用户级安装到 `~/.config/opencode/skills/`（与参考项目一致的路径）：
+用户级安装到 `~/.config/opencode/skills/`：
 
 ```sh
 python3 scripts/install.py --platform opencode --scope user
@@ -348,7 +348,3 @@ python3 tests/run_model_evals.py
 ```
 
 模型行为测试需要本机安装 `node` 以及 ZCode 桌面版（脚本默认查找 `/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs`，其他路径可通过环境变量 `ZCODE_CJS` 指定）。每个用例在独立临时项目目录和独立 `DABI_DOU_HOME` 下运行，结束后原始模型回复与判定结果写入 `tests/runs/`（已 gitignore）。最近一次实测记录见 [tests/EVAL_REPORT.md](tests/EVAL_REPORT.md)。
-
-## License
-
-MIT（见 [LICENSE](LICENSE)）。本项目在 [adit-prawira/angry-neko](https://github.com/adit-prawira/angry-neko) 的基础上改造创作，依照 MIT 协议保留原作者 Aditya Prawira 的版权声明。

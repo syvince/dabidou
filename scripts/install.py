@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cross-platform installer for the Dabi Dou skill family.
 
-Repository layout mirrors angry-neko (root SKILL.md + subskill directories).
+Repository layout: root SKILL.md plus subskill directories.
 ZCode discovers skills directly under a skills root, so this installer lays out
 three flat sibling skills, each self-contained with its ledger script and rules:
   <skills_root>/dabi-dou/

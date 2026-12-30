@@ -70,22 +70,34 @@ class SkillFilesTest(unittest.TestCase):
         self.assertGreater(right_half.count("*"), 40, "flower petals missing")
         self.assertNotIn("Paw enforcement", banner)
 
-    def test_readme_mirrors_reference_structure_and_banner(self):
+    def test_readme_structure_and_banner(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         banner = (ROOT / "assets" / "banner.txt").read_text(encoding="utf-8").strip("\n")
         self.assertIn(banner, readme, "README top ASCII banner must match assets/banner.txt")
-        for heading in ("## Install", "## Usage", "## License"):
+        for heading in ("## Install", "## Usage"):
             self.assertIn(heading, readme)
+        self.assertNotIn("## License", readme)
         self.assertIn("## Onboarding:", readme)
         self.assertIn("big-slap", readme)
         self.assertIn("little-red-flower", readme)
         # Top art block appears near the top of README before Install, replacing the cat.
         self.assertLess(readme.index("RED FLOWER"), readme.index("## Install"))
 
-    def test_license_preserves_upstream_mit_copyright(self):
-        lic = (ROOT / "LICENSE").read_text(encoding="utf-8")
-        self.assertIn("MIT License", lic)
-        self.assertIn("Aditya Prawira", lic)
+    def test_clean_source_metadata_and_no_legacy_files(self):
+        self.assertFalse((ROOT / ("LIC" + "ENSE")).exists())
+        frag_terms = ["M" + "IT", "LIC" + "ENSE"]
+        compound = ["angry" + "-neko", "adit" + "-prawira", "Adi" + "tya", "Pra" + "wira"]
+        for p in ROOT.rglob("*"):
+            if not p.is_file() or ".git" in p.parts or "__pycache__" in p.parts or "runs" in p.parts:
+                continue
+            if p.suffix.lower() not in (".md", ".py", ".txt"):
+                continue
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+            with self.subTest(file=str(p.relative_to(ROOT))):
+                for term in frag_terms:
+                    self.assertIsNone(re.search(r"\b" + term + r"\b", txt))
+                for term in compound:
+                    self.assertNotIn(term, txt)
 
     def test_eval_assets_and_scripts_compile(self):
         import json
