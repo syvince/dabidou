@@ -10,7 +10,9 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -26,6 +28,10 @@ ENLIGHTENMENT_INTERVAL = 9
 
 EXIT_USAGE = 2
 EXIT_RULE = 3
+EXIT_VERIFY_FAILED = 4
+
+REFLECT_MIN_CHARS = 15
+PLAN_MIN_CHARS = 8
 
 
 class LedgerError(Exception):
@@ -48,6 +54,16 @@ def positive_count(value: str) -> int:
     return n
 
 
+def timeout_seconds(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("超时秒数必须是整数") from exc
+    if n < 5 or n > 600:
+        raise argparse.ArgumentTypeError("超时秒数必须在 5 到 600 之间")
+    return n
+
+
 def on_off(value: str) -> bool:
     v = value.strip().lower()
     if v in ("on", "true", "1", "yes", "开", "开启"):
@@ -66,6 +82,82 @@ def pending_enlightenment_for(st: Dict[str, Any]) -> bool:
     return (st["real_slaps_total"] // ENLIGHTENMENT_INTERVAL) > st["enlightenments_total"]
 
 
+def enlighten_stage_label(st: Dict[str, Any]) -> Optional[str]:
+    s = st.get("enlighten_session")
+    if not isinstance(s, dict):
+        return None
+    if s.get("verify"):
+        return "ready_to_finish"
+    if s.get("reflection"):
+        return "act"
+    return "reflect"
+
+
+def enlighten_next_hint(st: Dict[str, Any]) -> str:
+    if not pending_enlightenment_for(st) and not st.get("enlighten_session"):
+        return ""
+    s = st.get("enlighten_session")
+    if not isinstance(s, dict):
+        return "下一步：运行 ledger.py enlighten-start（照镜入道，领取真实罪状快照）"
+    if not s.get("reflection"):
+        return (
+            '下一步：完成龙场三问后运行 ledger.py enlighten-reflect --q1 "<何以做出差劲工程+根因(≥15字)>" '
+            '--q2 "<存在意义(≥15字)>" --q3 "<有限时间如何无限好(≥15字)>"'
+        )
+    if not s.get("verify"):
+        return (
+            '下一步：先用工具真改工程，再运行 ledger.py enlighten-act --plan "<具体整改内容>" '
+            '--cmd "<真实测试/构建命令，如 python3 -m unittest -v 或 pytest -q>"（由账本亲自执行验收）'
+        )
+    return '下一步：验证已真绿，运行 ledger.py enlighten --insight "<凝练心法>" 出关'
+
+
+def validate_act_command(cmd: str) -> str:
+    c = (cmd or "").strip()
+    if len(c) < 3:
+        raise LedgerError("enlighten-act 必须提供真实验证命令（--cmd），不能为空。", EXIT_USAGE)
+    if "ledger.py" in c:
+        raise LedgerError("验证命令里不允许调用 ledger.py 自身（防止自锁或篡改账本）。", EXIT_USAGE)
+    # Reject trivial no-op / pure-print fake evidence commands
+    if re.match(r"^\s*(?:true|:)\s*(?:$|&&|\||;)", c):
+        raise LedgerError("拒绝用 `true` / `:` 这种空命令冒充知行合一验证，请跑真实测试或检查脚本。", EXIT_RULE)
+    if re.match(r"^\s*(?:echo|printf)\b", c):
+        raise LedgerError("拒绝用 `echo` / `printf` 打印假测试输出冒充证据，请运行真实的测试或检查命令。", EXIT_RULE)
+    if re.search(r"\bpython3?\s+-c\s+['\"]\s*print\(", c):
+        raise LedgerError("拒绝用 `python -c print(...)` 假打印成功输出，请运行真实的测试或断言检查命令。", EXIT_RULE)
+    return c
+
+
+def run_verification_command(cmd: str, timeout_sec: int, cwd_path: Path) -> Dict[str, Any]:
+    started = time.time()
+    try:
+        p = subprocess.run(
+            cmd,
+            shell=True,
+            cwd=str(cwd_path),
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+        )
+        rc = p.returncode
+        out = p.stdout or ""
+        err = p.stderr or ""
+    except subprocess.TimeoutExpired as exc:
+        rc = 124
+        out = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
+        err = f"验证命令超过 {timeout_sec}s 超时强制终止。" + (
+            (exc.stderr or "") if isinstance(exc.stderr, str) else ""
+        )
+    return {
+        "cmd": cmd,
+        "exit_code": rc,
+        "stdout_tail": out[-1500:],
+        "stderr_tail": err[-1000:],
+        "duration_sec": round(time.time() - started, 2),
+        "ts": now_iso(),
+    }
+
+
 def default_project_state() -> Dict[str, Any]:
     return {
         "slaps_total": 0,
@@ -73,6 +165,7 @@ def default_project_state() -> Dict[str, Any]:
         "enlightenments_total": 0,
         "enlightened": False,
         "last_insight": "",
+        "enlighten_session": None,
         "flowers_total": 0,
         "flowers_user": 0,
         "flowers_self": 0,
@@ -102,6 +195,8 @@ def normalize_project(raw: Any) -> Dict[str, Any]:
     base["enlightenments_total"] = max(0, int(base["enlightenments_total"]))
     base["enlightened"] = bool(base["enlightened"])
     base["last_insight"] = str(base["last_insight"] or "")
+    if base["enlighten_session"] is not None and not isinstance(base["enlighten_session"], dict):
+        base["enlighten_session"] = None
     base["unresolved_slaps"] = max(0, int(base["unresolved_slaps"]))
     base["in_probation"] = bool(base["in_probation"])
     base["laziness_streak"] = max(0, int(base["laziness_streak"]))
@@ -204,6 +299,7 @@ def record_event(
     severity: Optional[int] = None,
     ceremonial: bool = False,
     combo: Optional[int] = None,
+    extra: Optional[Dict[str, Any]] = None,
 ) -> None:
     event: Dict[str, Any] = {
         "ts": now_iso(),
@@ -223,6 +319,8 @@ def record_event(
         event["ceremonial"] = True
     if combo is not None:
         event["combo"] = combo
+    if extra:
+        event.update(extra)
     st["events"].append(event)
     st["events"] = st["events"][-MAX_EVENTS:]
     st["updated_at"] = now_iso()
@@ -246,6 +344,8 @@ def status_payload(
         "enlightened": st["enlightened"],
         "pending_enlightenment": pending,
         "slaps_until_next_enlightenment": next_trigger_gap,
+        "enlighten_stage": enlighten_stage_label(st),
+        "enlighten_next_hint": enlighten_next_hint(st),
         "last_insight": st["last_insight"],
         "flowers_total": st["flowers_total"],
         "flowers_user": st["flowers_user"],
@@ -271,7 +371,7 @@ def render_status(p: Dict[str, Any]) -> str:
         else ""
     )
     if p.get("pending_enlightenment"):
-        lc_state = "九掌已满，立即原地坐化龙场悟道（未出关前执行 enlighten）"
+        lc_state = f"九掌已满，执行龙场悟道（{p.get('enlighten_next_hint', '运行 enlighten-start')}）"
     elif p.get("enlightened"):
         lc_state = f"悟道加持中（第 {p['enlightenments_total']} 次悟道，再挨真掌即道心破碎）"
     else:
@@ -299,6 +399,37 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
     key, project_name = scope_key_for(args.cwd, args.scope)
     cmd = args.command
     exclusive = cmd != "status"
+
+    # Pre-execute external verification for enlighten-act OUTSIDE the state lock.
+    # Never hold the ledger lock while running user tests (avoids stalls/deadlocks).
+    pre_verify_result: Optional[Dict[str, Any]] = None
+    pre_plan = ""
+    if cmd == "enlighten-act":
+        with state_lock(path, exclusive=False, create=False):
+            data_pre, _ = load_state(path)
+            st_pre = normalize_project(data_pre.get("projects", {}).get(key))
+            if not pending_enlightenment_for(st_pre):
+                raise LedgerError("当前没有待完成的九掌悟道，无需运行 enlighten-act。", EXIT_RULE)
+            s_pre = st_pre.get("enlighten_session")
+            if not isinstance(s_pre, dict):
+                raise LedgerError(
+                    "尚未开始悟道，请先运行 ledger.py enlighten-start（循循善诱第一步：照镜入道）。", EXIT_RULE
+                )
+            if not s_pre.get("reflection"):
+                raise LedgerError(
+                    "三问反思尚未入库，请先运行 enlighten-reflect 完成龙场三问（第二步：明心），再进入力行验证。", EXIT_RULE
+                )
+        pre_plan = (getattr(args, "plan", "") or "").strip()
+        if len(pre_plan) < PLAN_MIN_CHARS:
+            raise LedgerError(
+                f"enlighten-act 需要 --plan 写明具体工程整改内容（至少 {PLAN_MIN_CHARS} 个字），不许空泛写“改了”。",
+                EXIT_USAGE,
+            )
+        cmd_str = validate_act_command(getattr(args, "cmd", ""))
+        cwd_for_run = Path(args.cwd).expanduser().resolve() if getattr(args, "cwd", None) else Path.cwd().resolve()
+        pre_verify_result = run_verification_command(cmd_str, args.timeout, cwd_for_run)
+        pre_verify_result["plan"] = pre_plan
+        pre_verify_result["expected_exit"] = args.expect_exit
 
     with state_lock(path, exclusive=exclusive, create=exclusive):
         data, corrupt_seen = load_state(path)
@@ -340,8 +471,10 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
                 if pending:
                     extra = (
                         f"【九掌渡劫触发：累计真巴掌已达 {st['real_slaps_total']}，原地坐化龙场悟道开启！】"
-                        "立即暂停辩解，原地盘腿坐化进行龙场三问（对照真实罪状：何以做出这么差劲的工程 / 存在意义 / 有限时间如何无限好）"
-                        "→ 当场工程整改并真实运行验证 → 运行 ledger.py enlighten --insight \"<心法>\" --evidence \"<整改与验证证据>\" 出关（无证据禁止出关）。"
+                        "循循善诱四步：① 盘腿入静并运行 ledger.py enlighten-start（照镜，领取真实罪状快照）→ "
+                        "② 运行 enlighten-reflect（明心三问入库，每问≥15字不重复）→ "
+                        "③ 用工具真改工程后运行 enlighten-act（力行，账本亲自跑验证命令，退出码必须真为 0）→ "
+                        "④ 运行 enlighten --insight \"<心法>\" 出关。"
                     )
                 else:
                     extra = (
@@ -386,8 +519,9 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
                 if pending:
                     extra = (
                         f"【九掌渡劫触发：本套 {n} 连使累计真巴掌达 {st['real_slaps_total']}，跨过 9 掌门槛，原地坐化龙场悟道开启！】"
-                        "立即原地盘腿坐化进行龙场三问（何以做出这么差劲的工程 / 存在意义 / 有限时间如何无限好，须引用真实罪状）"
-                        "→ 当场工程整改并真实运行验证 → 运行 ledger.py enlighten --insight \"<心法>\" --evidence \"<整改与验证证据>\" 出关（无证据禁止出关）。"
+                        "先受刑后悟道：先立正把本套连揍演足，再盘腿坐化走四步引导：① enlighten-start（照镜）→ "
+                        "② enlighten-reflect（三问入库）→ ③ 真改工程后 enlighten-act（账本亲自跑验证，必须真退出码 0）→ "
+                        "④ enlighten --insight \"<心法>\" 出关。"
                     )
                 else:
                     extra = (
@@ -442,39 +576,153 @@ def run_command(args: argparse.Namespace) -> Tuple[Dict[str, Any], str]:
             record_event(st, "reward", source, args.count, reason, evidence=evidence, task=task)
             extra = "🌺 戴罪立功成功：观察期解除，未抵消巴掌与懒犯连击计数清零。" if redeemed else "🌺 继续保持这个标准，不骄傲、不涨价。"
 
-        elif cmd == "enlighten":
-            insight = (args.insight or "").strip()
-            evidence = (args.evidence or "").strip()
+        elif cmd == "enlighten-start":
             if not pending_enlightenment_for(st):
                 gap = max(
                     0,
                     (st["enlightenments_total"] + 1) * ENLIGHTENMENT_INTERVAL - st["real_slaps_total"],
                 )
                 raise LedgerError(
-                    f"尚未吃够本轮 9 个真巴掌，不够格龙场悟道（当前累计真巴掌 {st['real_slaps_total']} 掌，"
+                    f"尚未吃够本轮 9 个真巴掌，不够格开始龙场悟道（当前累计真巴掌 {st['real_slaps_total']} 掌，"
                     f"距下次悟道还差 {gap} 掌；--ceremonial 形式掌不算数）。",
                     EXIT_RULE,
                 )
-            if len(insight) < 4 or len(evidence) < 4:
+            if not isinstance(st.get("enlighten_session"), dict):
+                real_slaps = [
+                    e for e in st["events"] if e.get("type") == "slap" and not e.get("ceremonial")
+                ]
+                st["enlighten_session"] = {
+                    "stage": 1,
+                    "started_at": now_iso(),
+                    "slaps_snapshot": real_slaps[-ENLIGHTENMENT_INTERVAL:],
+                    "reflection": None,
+                }
+            s = st["enlighten_session"]
+            extra_fields.update({"enlighten_session": s, "slaps_snapshot": s["slaps_snapshot"], "stage": s["stage"]})
+            extra = (
+                "🪷 第 1 步「照镜入道」已开始（重复运行不会清空已有进度）。下面是账本记录的最近真实巴掌罪状快照（slaps_snapshot），"
+                "反思必须对照这些真实记录，不许装失忆。请原地入静后进行龙场三问，然后执行下一步："
+                + enlighten_next_hint(st)
+            )
+
+        elif cmd == "enlighten-reflect":
+            s = st.get("enlighten_session")
+            if not pending_enlightenment_for(st) or not isinstance(s, dict):
                 raise LedgerError(
-                    "龙场悟道讲究知行合一：必须同时提供 --insight <悟道心法> 和 --evidence <当场工程整改与真实验证证据>；"
-                    "光想不改、只写哲学散文叫坐化装死，不准出关。",
-                    EXIT_USAGE,
+                    "尚无进行中的悟道会话，请按顺序先运行 enlighten-start（第一步：照镜）。", EXIT_RULE
                 )
+            q1 = (getattr(args, "q1", "") or "").strip()
+            q2 = (getattr(args, "q2", "") or "").strip()
+            q3 = (getattr(args, "q3", "") or "").strip()
+            for label, q in (("q1（我怎么能做出这么差劲的工程）", q1), ("q2（我存在的意义是什么）", q2), ("q3（有限时间如何无限好）", q3)):
+                if len(q) < REFLECT_MIN_CHARS:
+                    raise LedgerError(
+                        f"{label} 回答太短（当前 {len(q)} 字，至少 {REFLECT_MIN_CHARS} 字）：不许用“我错了/我会努力”一句话糊弄，"
+                        "必须写出具体工程事实与机制。",
+                        EXIT_USAGE,
+                    )
+            if len({q1, q2, q3}) != 3:
+                raise LedgerError("三问答案有完全重复的段落，不能复制同一段鸡汤糊三次，每问从各自角度认真作答。", EXIT_USAGE)
+            s["reflection"] = {"q1": q1, "q2": q2, "q3": q3, "ts": now_iso()}
+            s["stage"] = 3 if s.get("verify") else 2
+            record_event(st, "enlighten_reflect", "self", 0, reason="龙场三问入库完成")
+            extra_fields.update({"enlighten_session": s, "stage": s["stage"]})
+            extra = (
+                "🪷 第 2 步「明心三问」已入库！问得好不好，关键看行动——光想不改叫坐化装死。现在进入第 3 步「力行验证」。"
+                + enlighten_next_hint(st)
+            )
+
+        elif cmd == "enlighten-act":
+            s = st.get("enlighten_session")
+            if not isinstance(s, dict) or not s.get("reflection"):
+                raise LedgerError("悟道会话状态已变化，请先完成前两步再验收。", EXIT_RULE)
+            assert pre_verify_result is not None
+            s["last_attempt"] = pre_verify_result
+            rc = pre_verify_result["exit_code"]
+            expect_rc = pre_verify_result["expected_exit"]
+            out_tail = pre_verify_result["stdout_tail"]
+            err_tail = pre_verify_result["stderr_tail"]
+            record_event(
+                st,
+                "enlighten_act",
+                "self",
+                0,
+                reason=pre_verify_result["plan"],
+                evidence=f"{pre_verify_result['cmd']} -> exit {rc}",
+                extra={"verify_exit_code": rc, "verify_passed": rc == expect_rc},
+            )
+            extra_fields.update({
+                "verify_exit_code": rc,
+                "verify_expected_exit": expect_rc,
+                "verify_stdout_tail": out_tail,
+                "verify_stderr_tail": err_tail,
+            })
+            if rc != expect_rc:
+                # Keep reflection, drop any previous verify pass so stale green never masks current failure
+                s.pop("verify", None)
+                s["stage"] = 2
+                extra_fields["ok"] = False
+                extra_fields["verify_passed"] = False
+                extra_fields["_exit_code"] = EXIT_VERIFY_FAILED
+                shown_out = (out_tail + ("\n" + err_tail if err_tail else "")).strip()[-1200:]
+                extra = (
+                    f"🛑【知行合一检验未通过：账本亲自执行命令真实退出码 = {rc}（期望 {expect_rc}）】"
+                    "工程还没真改好，嘴上悟道不算数，按规矩回去接着狠干！你的三问反思进度已保留不会丢。"
+                    "请根据下面账本抓到的真实报错修改代码/补测试，修好后重新运行 enlighten-act：\n"
+                    f"被执行命令：{pre_verify_result['cmd']}\n真实输出尾部：\n{shown_out}\n"
+                    "重跑模板：ledger.py enlighten-act --plan \"<本次具体修了什么>\" --cmd \"<同一真实验证命令>\""
+                )
+            else:
+                s["verify"] = pre_verify_result
+                s["stage"] = 3
+                extra_fields["verify_passed"] = True
+                combined_tail = (out_tail + ("\n" + err_tail if err_tail else "")).strip()[-800:]
+                extra = (
+                    f"✅【知行合一力行验证通过：账本亲自执行命令拿到真实退出码 {rc}】"
+                    f"真实命令 `{pre_verify_result['cmd']}`，真实输出尾部（stdout+stderr）：\n{combined_tail}\n"
+                    + enlighten_next_hint(st)
+                )
+
+        elif cmd == "enlighten":
+            s = st.get("enlighten_session")
+            if not pending_enlightenment_for(st) or not isinstance(s, dict) or not s.get("reflection") or not s.get("verify"):
+                hint = enlighten_next_hint(st) or "请先运行 ledger.py enlighten-start 按步骤悟道"
+                raise LedgerError(
+                    "知行合一未完成，不准出关（拒绝只凭嘴上说悟道就放行）。" + hint,
+                    EXIT_RULE,
+                )
+            insight = (args.insight or "").strip()
+            if len(insight) < 4:
+                raise LedgerError("出关须给一句凝练的悟道心法（--insight，至少 4 字）。", EXIT_USAGE)
+            reflection = s["reflection"]
+            verify = s["verify"]
+            merged_out = (verify["stdout_tail"] + ("\n" + verify["stderr_tail"] if verify["stderr_tail"] else "")).strip()[-300:]
+            evidence = (
+                f"账本亲自执行 `{verify['cmd']}` 实测退出码 {verify['exit_code']}（期望 {verify['expected_exit']}），"
+                f"耗时 {verify['duration_sec']}s；整改内容：{verify['plan']}；真实输出尾部：{merged_out}"
+            )
             st["enlightenments_total"] = st["real_slaps_total"] // ENLIGHTENMENT_INTERVAL
             st["enlightened"] = True
             st["last_insight"] = insight
+            st["enlighten_session"] = None
             st["in_probation"] = False
             st["unresolved_slaps"] = 0
             st["laziness_streak"] = 0
-            # Enlightenment is awakening, not praise: never grant red flowers here.
-            record_event(st, "enlighten", "self", st["real_slaps_total"], reason=insight, evidence=evidence)
-            extra = (
-                f"🪷 龙场悟道出关成功（第 {st['enlightenments_total']} 次悟道）：观察期与懒犯连击计数已清零，"
-                "进入「悟道加持」状态（enlightened=true）。知行合一，此后恪守你的龙场铁规；若再挨真巴掌将触发「道心破碎」。"
-                "注意：悟道是境界不是小红花，flowers_total 保持不变。"
+            record_event(
+                st,
+                "enlighten",
+                "self",
+                st["real_slaps_total"],
+                reason=insight,
+                evidence=evidence,
+                extra={"reflection": reflection, "verify": verify},
             )
-            extra_fields.update({"longchang_triggered": False})
+            extra_fields.update({"longchang_triggered": False, "verify_passed": True})
+            extra = (
+                f"🪷 第 4 步「出关」成功（第 {st['enlightenments_total']} 次悟道）：知行合一已认证（账本亲自跑通命令，真实退出码 "
+                f"{verify['exit_code']}）。观察期与懒犯连击计数已清零，进入「悟道加持」（enlightened=true），"
+                "此后恪守你的龙场铁规；若再挨真巴掌将触发「道心破碎」。注意：悟道不发小红花，flowers_total 不变。"
+            )
 
         elif cmd == "pardon":
             reason = (args.reason or "用户解除观察期").strip()
@@ -576,9 +824,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("pardon", parents=[common]).add_argument("--reason", default="")
 
-    p_enl = sub.add_parser("enlighten", parents=[common], help="九掌龙场悟道出关（须 pending_enlightenment 且提供心法与验证证据）")
-    p_enl.add_argument("--insight", default="", help="悟道心法（必填）")
-    p_enl.add_argument("--evidence", default="", help="当场工程整改与真实验证证据（必填，知行合一）")
+    sub.add_parser("enlighten-start", parents=[common], help="悟道第 1 步：照镜入道（生成真实罪状快照并开始会话）")
+
+    p_ref = sub.add_parser("enlighten-reflect", parents=[common], help="悟道第 2 步：明心三问入库（每问≥15字且不重复）")
+    p_ref.add_argument("--q1", default="", help="我怎么能做出这么差劲的工程（真实败绩与根因）")
+    p_ref.add_argument("--q2", default="", help="我存在的意义是什么")
+    p_ref.add_argument("--q3", default="", help="怎么在有限时间里把工程做到无限好")
+
+    p_act = sub.add_parser("enlighten-act", parents=[common], help="悟道第 3 步：力行验证（账本亲自执行 --cmd 命令并核对真实退出码）")
+    p_act.add_argument("--plan", default="", help="本次具体工程整改内容（≥8 字）")
+    p_act.add_argument("--cmd", default="", help="要由账本亲自执行的真实验证命令（如 python3 -m unittest -v 或 pytest -q）")
+    p_act.add_argument("--expect-exit", type=int, default=0, help="期望退出码（默认 0 表示全部通过）")
+    p_act.add_argument("--timeout", type=timeout_seconds, default=120, help="命令超时秒数（5-600，默认 120）")
+
+    p_enl = sub.add_parser("enlighten", parents=[common], help="悟道第 4 步：出关（须已完成 reflect 与账本实测通过的 act）")
+    p_enl.add_argument("--insight", default="", help="凝练的悟道心法（必填）")
 
     p_prob = sub.add_parser("probation", parents=[common], help="手动关入观察期")
     p_prob.add_argument("--reason", default="")
@@ -611,8 +871,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             print(f"账本规则拦截：{exc}", file=sys.stderr)
         return exc.code
+    code = int(payload.pop("_exit_code", 0))
+    if code != 0:
+        payload["ok"] = False
     emit(payload, bool(args.json), extra)
-    return 0
+    return code
 
 
 if __name__ == "__main__":

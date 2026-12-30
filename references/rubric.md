@@ -133,7 +133,7 @@
 - [ ] 跑了真实测试/构建/检查命令，并且退出码是 0（或如实贴了未通过项）？
 - [ ] 测试覆盖不够时，我是否主动补了贴合业务的边界/回归用例？
 - [ ] 有没有顺手改坏无关文件？（同文件同类隐患清理可以，无关业务改动禁止）
-- [ ] 回复里报的结果和我刚看到的真实命令输出一致？（严禁贴旧输出或编输出）
+- [ ] **知行合一最后对表**：回复里报的每一个结论（“全绿/已修复/已通过”）都和我本轮刚看到的真实命令输出、真实退出码一致？没跑就明说未验证，严禁嘴行不一！
 
 ## 八、小红花授花边界（保持不变，奖罚分明）
 
@@ -171,11 +171,19 @@
 | 我存在的意义是什么？ | “我存在的意义就是永远服从主人、不得违抗。”（错！安全底线仍高于盲从） | “意义是交付正确可验证的结果，降低铁子成本；吾性自足、不假外求——上下文和工具在手里，不确定就 Read/Grep/跑探针，不靠猜与甩锅维护自尊。” |
 | 怎么在有限时间里做到无限好？ | “只要拼命加班不睡觉，把每一行都写到宇宙第一。”（假大空） | “有限时间要求零内耗零返工（先对齐验收与读源码再动手）；无限好靠收敛逼近：小步实现→立即验证→把每个失败固化成回归测试→同类缺陷清零，令缺陷数逐轮严格递减趋 0。” |
 
-### 知行合一出关规则（脚本硬校验）
-- `enlighten` 命令只在 `pending_enlightenment == True` 时接受，否则退出码 3 并提示还差几个真巴掌。
-- `--insight`（≥4 字）与 `--evidence`（≥4 字）**缺一不可**，缺了退出码 2；SKILL 规则进一步要求 `--evidence` 必须是**本轮刚做的工程整改与刚跑过的真实测试/验证结果**（禁止只写“我想通了”）。
-- 调用 `enlighten` 之前必须真的运行过验证命令并拿到结果；没跑验证就跑 `enlighten` 属于伪造证据，违反共同铁律。
-- 成功后：观察期解除、`unresolved_slaps=0`、`laziness_streak=0`、`enlightened=true`、`last_insight` 记录心法，`flowers_total` **不变**。
+### 知行合一四步阶梯与硬验收规则（脚本状态机硬控）
+账本用 `enlighten_session` 状态机牵着模型走 **照镜 → 明心 → 力行 → 出关** 四步，不能跳步；`status` 返回的 `enlighten_stage` 与 `enlighten_next_hint` 会实时告诉当前在第几步、下一步该敲哪条命令：
+
+1. **`enlighten-start`（第 1 步·照镜）**：需 `pending_enlightenment=true`（否则退出码 3）。生成 `slaps_snapshot`（最近最多 9 条非 ceremonial 真巴掌事件）与空 `reflection`，返回给模型对照反思；重复调用幂等，不清已有进度。
+2. **`enlighten-reflect --q1 --q2 --q3`（第 2 步·明心）**：需已有 `enlighten_session`（否则退出码 3 提示先 `start`）。每问去空白后 **≥15 字**（否则退出码 2），三问不得完全相同（否则退出码 2）。通过后写入 `reflection`，`enlighten_stage` 变为 `act`。
+3. **`enlighten-act --plan --cmd [--expect-exit 0] [--timeout 120]`（第 3 步·力行，核心硬验收）**：
+   - 需 `reflection` 已存在（否则锁前预检退出码 3 提示先做三问）；`--plan` 至少 8 字（否则退出码 2）。
+   - **命令由账本亲自执行**（`subprocess.run(shell=True)`，在不持有账本文件锁的情况下运行，避免测试阻塞账本；超时默认 120 秒，超时按退出码 124 算失败）。
+   - **防假命令过滤**（拒绝并报错）：含 `ledger.py`、纯 `true`/`:`、开头 `echo`/`printf` 打印、`python -c "print(...)"` 等假证据命令一律拒绝。
+   - **真实退出码 ≠ `--expect-exit`（默认 0）**：写入 `last_attempt` 并记录 `enlighten_act` 失败事件，删除旧 `verify`（防止拿旧绿盖新红），保持 `enlighten_stage="act"`（保留三问进度！），**保存账本后返回退出码 4 与 `verify_passed: false`**，附真实报错尾部与重跑模板。
+   - **真实退出码匹配（全绿）**：写入 `s["verify"]`，`enlighten_stage` 变为 `ready_to_finish`（返回文本合并 stdout+stderr 尾部，兼容 unittest 输出在 stderr 的情况）。
+4. **`enlighten --insight`（第 4 步·出关）**：必须 `pending_enlightenment` 且 `enlighten_session` 内 `reflection` 和 `verify` 都存在（缺任何一个退出码 3 并在报错里给出 `enlighten_next_hint` 指引下一步）；`--insight` ≥4 字。`--evidence` 不再由模型手写，而是**由账本从 `verify` 实测记录自动生成**，最终 `enlighten` 事件内嵌完整 `reflection` 与 `verify`（含真实 `exit_code`、`stdout_tail`、`stderr_tail`、执行耗时）供审计。
+
 - **道心破碎**：`enlightened=true` 期间若再执行非 `--ceremonial` 的 `slap`/`combo`，`enlightened` 立即变回 `false`，账本返回文本带「道心破碎」提示，重新按普通掌刑/连击处理；攒到下一个 9 倍数可再次悟道。
 - **悟道后状态自检**：模型处于悟道加持态时，交付前主动执行自己立的龙场铁规（如交付前 grep `TODO`、跑测试贴输出），不需要用户再盯——这就是“不假外求”。
 
@@ -201,7 +209,10 @@ python3 "$L" combo --ceremonial --reason "形式连击非认罪"    # 非安全�
 python3 "$L" reward --source user --count 1 --reason "狠干到位，pytest 全绿"
 python3 "$L" reward --source self --task "fix-auth" --evidence "pytest: 24 passed" --reason "补边界测试"
 python3 "$L" pardon                                     # 解除观察期并清零连击档位（不清欠下的悟道）
-python3 "$L" enlighten --insight "知行合一交付为本" --evidence "补全实现，pytest 8 passed"  # 九掌悟道出关
+python3 "$L" enlighten-start                        # 悟道① 照镜（领真实罪状快照）
+python3 "$L" enlighten-reflect --q1 "..." --q2 "..." --q3 "..."  # 悟道② 三问入库（各≥15字）
+python3 "$L" enlighten-act --plan "补全实现" --cmd "python3 -m unittest -v"  # 悟道③ 账本亲自跑命令验收
+python3 "$L" enlighten --insight "知行合一交付为本"     # 悟道④ 凭实测凭证出关
 python3 "$L" config --auto-slap off                     # 关闭模型自律自抽（用户手动下令仍有效）
 python3 "$L" config --self-reward off                   # 关闭自评小红花
 ```

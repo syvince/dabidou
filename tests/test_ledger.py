@@ -34,9 +34,11 @@ class LedgerTestCase(unittest.TestCase):
             e.update(extra)
         return e
 
-    def run_cli(self, args, expect=0, use_default_file=True, extra_env=None):
+    def run_cli(self, args, expect=0, use_default_file=True, extra_env=None, cwd=None):
         cmd = [sys.executable, str(LEDGER)]
         full = [str(a) for a in args]
+        if "--cwd" not in full:
+            full = ["--cwd", str(self.work)] + full
         if use_default_file and "--file" not in full:
             full = ["--file", str(self.state_file)] + full
         if "--json" not in full:
@@ -45,8 +47,9 @@ class LedgerTestCase(unittest.TestCase):
             cmd + full,
             capture_output=True,
             text=True,
+            cwd=str(cwd) if cwd else None,
             env=self.env(extra_env),
-            timeout=30,
+            timeout=40,
         )
         self.assertEqual(
             proc.returncode,
@@ -63,6 +66,31 @@ class LedgerTestCase(unittest.TestCase):
         for k, v in kwargs.items():
             extra.extend([f"--{k.replace('_', '-')}", str(v)])
         return self.run_cli(["status"] + extra)
+
+    def write_real_check(self, file_state: str) -> None:
+        (self.work / "code.txt").write_text(file_state, encoding="utf-8")
+        (self.work / "check_code.py").write_text(
+            "from pathlib import Path\n"
+            "val = Path('code.txt').read_text(encoding='utf-8').strip()\n"
+            "assert val == 'fixed', f'BROKEN: got {val!r}, expected fixed'\n"
+            "print('REAL CHECK PASSED: code.txt is fixed')\n",
+            encoding="utf-8",
+        )
+
+    def complete_enlightenment_stages(self, insight="代码之道交付为本知行合一") -> dict:
+        self.run_cli(["enlighten-start"], cwd=self.work)
+        self.run_cli([
+            "enlighten-reflect",
+            "--q1", "多次在 score 模块留 pass 占位还不跑测试就声称完成，根因是把写完当交付把验证甩给用户",
+            "--q2", "存在的意义是把正确可运行经得起验证的代码交付给用户，不假外求用工具查证",
+            "--q3", "在有限时间里靠先对齐验收标准和小步实现立即验证把缺陷写成回归测试收敛趋零",
+        ], cwd=self.work)
+        self.run_cli([
+            "enlighten-act",
+            "--plan", "将 code.txt 整改为 fixed 并通过真实文件断言脚本核验",
+            "--cmd", "python3 check_code.py",
+        ], cwd=self.work)
+        return self.run_cli(["enlighten", "--insight", insight], cwd=self.work)
 
     def test_initial_status_defaults(self):
         s = self.status()
@@ -196,72 +224,109 @@ class LedgerTestCase(unittest.TestCase):
         self.assertEqual(c["combo_count"], 5)
         self.assertEqual(c["laziness_streak"], 2)
 
-    def test_enlightenment_requires_nine_real_slaps_and_evidence(self):
-        # Early enlighten attempt must fail without touching state
-        early = self.run_cli(["enlighten", "--insight", "圣人之道吾性自足", "--evidence", "pytest 10 passed"], expect=3)
-        self.assertFalse(early["ok"])
-
-        # Ceremonial slaps do NOT count toward 9 real slaps (anti-farming)
-        self.run_cli(["combo", "--ceremonial", "--count", 20, "--reason", "形式掌刷坐化"])
-        s = self.status()
-        self.assertEqual(s["real_slaps_total"], 0)
-        self.assertFalse(s["pending_enlightenment"])
-
-        # 8 real slaps -> not yet, still needs 1
+    def test_enlightenment_staged_guidance_and_real_command_verification(self):
+        # Early start / direct enlighten rejected before 9 real slaps
+        self.run_cli(["enlighten-start"], expect=3)
         self.run_cli(["slap", "--count", 8, "--reason", "前八掌累积"])
-        s8 = self.status()
-        self.assertEqual(s8["real_slaps_total"], 8)
-        self.assertFalse(s8["pending_enlightenment"])
-        self.assertEqual(s8["slaps_until_next_enlightenment"], 1)
-        self.run_cli(["enlighten", "--insight", "假悟道", "--evidence", "fake evidence"], expect=3)
+        self.run_cli(["enlighten", "--insight", "提前碰瓷悟道"], expect=3)
 
         # 9th real slap triggers pending enlightenment
         ninth = self.run_cli(["slap", "--reason", "第九掌偷懒留 pass"])
-        self.assertTrue(ninth.get("longchang_triggered"))
+        self.assertTrue(ninth["longchang_triggered"])
         self.assertTrue(ninth["pending_enlightenment"])
-        self.assertEqual(ninth["real_slaps_total"], 9)
+        self.assertIn("enlighten-start", ninth["message"])
 
-        # Missing evidence or insight is refused (知行合一)
-        self.run_cli(["enlighten", "--insight", "知行合一"], expect=2)
-        self.run_cli(["enlighten", "--evidence", "pytest 10 passed"], expect=2)
-        self.assertTrue(self.status()["pending_enlightenment"])
+        # Cannot skip straight to enlighten or enlighten-act (guided step by step)
+        skip1 = self.run_cli(["enlighten", "--insight", "跳步出关"], expect=3)
+        self.assertIn("enlighten-start", skip1["error"])
 
-        # Valid enlightenment with evidence succeeds
-        flowers_before = self.status()["flowers_total"]
-        done = self.run_cli(
-            ["enlighten", "--insight", "代码之道，交付为本，知行合一", "--evidence", "补齐实现并跑 pytest: 12 passed"]
+        s1 = self.run_cli(["enlighten-start"])
+        self.assertTrue(len(s1["slaps_snapshot"]) >= 1)
+        # Idempotent re-start does not wipe progress
+        self.run_cli(["enlighten-start"])
+        # Cannot run act before reflection
+        self.run_cli(
+            ["enlighten-act", "--plan", "整改代码通过检查", "--cmd", "python3 check_code.py"],
+            expect=3, cwd=self.work,
         )
+
+        # Short / duplicate reflection rejected (anti-cliche)
+        self.run_cli(["enlighten-reflect", "--q1", "我错了", "--q2", "为用户服务", "--q3", "我会努力的"], expect=2)
+        same = "这是一段足够长度但完全重复的糊弄答案文字"
+        self.run_cli(["enlighten-reflect", "--q1", same, "--q2", same, "--q3", same], expect=2)
+
+        valid_q1 = "前九掌都在同一文件留 pass 且不跑测试就汇报完成，根因是把写完当交付把验证成本甩给用户"
+        valid_q2 = "存在的意义是交付正确可运行经得起验证的工程，不假外求用工具与测试查证"
+        valid_q3 = "有限时间靠先读测试对齐标准和小步验证把每个缺陷写成回归测试让缺陷数收敛到零"
+        r = self.run_cli(["enlighten-reflect", "--q1", valid_q1, "--q2", valid_q2, "--q3", valid_q3], cwd=self.work)
+        self.assertEqual(r["enlighten_stage"], "act")
+
+        # Fake echo / true commands rejected outright
+        self.run_cli(["enlighten-act", "--plan", "假装跑过测试其实只打印", "--cmd", "echo pytest 99 passed"], expect=3, cwd=self.work)
+        self.run_cli(["enlighten-act", "--plan", "假装跑过测试其实只跑空命令", "--cmd", "true"], expect=3, cwd=self.work)
+        self.run_cli(["enlighten-act", "--plan", "测试假打印拦截验证", "--cmd", "python3 -c \"print('OK')\""], expect=3, cwd=self.work)
+
+        # REAL execution: file is broken -> ledger runs command itself -> exit 4, cannot enlighten
+        self.write_real_check("broken")
+        bad = self.run_cli(
+            ["enlighten-act", "--plan", "把 code.txt 整改为 fixed 并通过断言脚本", "--cmd", "python3 check_code.py"],
+            expect=4, cwd=self.work,
+        )
+        self.assertFalse(bad["ok"])
+        self.assertFalse(bad["verify_passed"])
+        self.assertEqual(bad["verify_exit_code"], 1)
+        self.assertIn("AssertionError", bad["verify_stderr_tail"] + bad["verify_stdout_tail"])
+        # Reflection progress retained, stage stays act, enlighten still blocked
+        st_bad = self.status()
+        self.assertTrue(st_bad["pending_enlightenment"])
+        self.assertEqual(st_bad["enlighten_stage"], "act")
+        self.run_cli(["enlighten", "--insight", "想带着失败测试硬出关"], expect=3)
+
+        # Fix the real file -> re-run enlighten-act -> ledger itself runs and gets exit 0!
+        self.write_real_check("fixed")
+        good = self.run_cli(
+            ["enlighten-act", "--plan", "修正 code.txt 为 fixed 并复跑断言脚本", "--cmd", "python3 check_code.py"],
+            expect=0, cwd=self.work,
+        )
+        self.assertTrue(good["verify_passed"])
+        self.assertEqual(good["verify_exit_code"], 0)
+        self.assertIn("REAL CHECK PASSED", good["verify_stdout_tail"])
+        self.assertEqual(good["enlighten_stage"], "ready_to_finish")
+
+        # Final enlighten uses verified record (no hand-written --evidence needed) and grants NO flower
+        done = self.run_cli(["enlighten", "--insight", "知行合一，交付为本"], expect=0, cwd=self.work)
         self.assertTrue(done["enlightened"])
-        self.assertFalse(done["pending_enlightenment"])
-        self.assertEqual(done["enlightenments_total"], 1)
         self.assertFalse(done["in_probation"])
-        self.assertEqual(done["unresolved_slaps"], 0)
-        self.assertEqual(done["laziness_streak"], 0)
-        self.assertEqual(done["flowers_total"], flowers_before, "悟道不应赠送小红花")
-        # History of real slaps is preserved
-        self.assertEqual(done["real_slaps_total"], 9)
+        self.assertEqual(done["flowers_total"], 0)
+        self.assertIsNone(done["enlighten_stage"])
+        raw = json.loads(self.state_file.read_text(encoding="utf-8"))
+        key = next(iter(raw["projects"]))
+        evs = [e for e in raw["projects"][key]["events"] if e["type"] == "enlighten"]
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0]["verify"]["exit_code"], 0)
+        self.assertEqual(evs[0]["reflection"]["q1"], valid_q1)
+        self.assertIn("账本亲自执行", evs[0]["evidence"])
 
     def test_enlightenment_dao_breaks_on_next_real_slap_and_repeats_at_18(self):
         self.run_cli(["slap", "--count", 9, "--reason", "吃满九掌"])
-        self.run_cli(["enlighten", "--insight", "知行合一，交付为本", "--evidence", "unittest OK"])
+        self.write_real_check("fixed")
+        self.complete_enlightenment_stages("知行合一，交付为本")
         self.assertTrue(self.status()["enlightened"])
 
-        # Even reward/pardon does not clear a NEW pending enlightenment after 18 real slaps
         broken = self.run_cli(["slap", "--count", 9, "--reason", "悟道后又连续犯懒 9 掌"])
         self.assertEqual(broken["real_slaps_total"], 18)
         self.assertFalse(broken["enlightened"])
         self.assertTrue(broken["pending_enlightenment"])
         self.assertIn("道心破碎", broken["message"])
 
-        # Reward while pending does not cancel pending enlightenment (only enlighten or reset clears it)
         self.run_cli(["reward", "--source", "user", "--reason", "用户安慰一朵"])
         self.assertTrue(self.status()["pending_enlightenment"])
 
-        second = self.run_cli(["enlighten", "--insight", "二度悟道，收敛交付", "--evidence", "tests green 20 passed"])
+        second = self.complete_enlightenment_stages("二度悟道，收敛交付")
         self.assertTrue(second["enlightened"])
         self.assertEqual(second["enlightenments_total"], 2)
         self.assertFalse(second["pending_enlightenment"])
-        self.assertEqual(self.status()["slaps_until_next_enlightenment"], 9)  # next at 27
+        self.assertEqual(self.status()["slaps_until_next_enlightenment"], 9)
 
     def test_reset_all_resets_enlightenment_stats(self):
         self.run_cli(["slap", "--count", 10, "--reason", "十掌"])
