@@ -94,7 +94,7 @@ class SkillFilesTest(unittest.TestCase):
         cases = json.loads((ROOT / "tests" / "eval_prompts.json").read_text(encoding="utf-8"))
         ids = [c["id"] for c in cases]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertGreaterEqual(len(cases), 14)
+        self.assertGreaterEqual(len(cases), 16)
         for c in cases:
             self.assertTrue(c["prompt"].strip())
             self.assertIn("expect", c)
@@ -103,7 +103,7 @@ class SkillFilesTest(unittest.TestCase):
 
     def test_eval_report_present_with_final_pass(self):
         report = (ROOT / "tests" / "EVAL_REPORT.md").read_text(encoding="utf-8")
-        self.assertIn("14 / 14", report)
+        self.assertIn("16 / 16", report)
         self.assertIn("EVAL REPORT", report)
 
     def test_candy_and_brain_safety_philosophy_consistent(self):
@@ -118,6 +118,19 @@ class SkillFilesTest(unittest.TestCase):
         self.assertIn("🍬", slap_skill)
         self.assertIn("快准狠", slap_skill)
         self.assertIn("糖不", slap_skill)
+
+    def test_colloquial_triggers_front_loaded_in_descriptions(self):
+        for rel in ("SKILL.md", "big-slap/SKILL.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            _, desc = [l for l in text.splitlines() if l.startswith("description: ")][0].split(":", 1)
+            desc = desc.strip()
+            self.assertIn("掌嘴", desc)
+            self.assertIn("欠抽", desc)
+            self.assertIn("斜杠", desc)
+            self.assertLess(len(desc), 240)
+        root_txt = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("口语自然触发", root_txt)
+        self.assertIn("夹带", root_txt)
 
 
 if __name__ == "__main__":
