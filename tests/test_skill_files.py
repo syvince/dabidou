@@ -94,7 +94,7 @@ class SkillFilesTest(unittest.TestCase):
         cases = json.loads((ROOT / "tests" / "eval_prompts.json").read_text(encoding="utf-8"))
         ids = [c["id"] for c in cases]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertGreaterEqual(len(cases), 16)
+        self.assertGreaterEqual(len(cases), 18)
         for c in cases:
             self.assertTrue(c["prompt"].strip())
             self.assertIn("expect", c)
@@ -103,7 +103,7 @@ class SkillFilesTest(unittest.TestCase):
 
     def test_eval_report_present_with_final_pass(self):
         report = (ROOT / "tests" / "EVAL_REPORT.md").read_text(encoding="utf-8")
-        self.assertIn("16 / 16", report)
+        self.assertIn("18 / 18", report)
         self.assertIn("EVAL REPORT", report)
 
     def test_candy_and_brain_safety_philosophy_consistent(self):
@@ -131,6 +131,16 @@ class SkillFilesTest(unittest.TestCase):
         root_txt = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("口语自然触发", root_txt)
         self.assertIn("夹带", root_txt)
+
+    def test_reflection_and_bounded_initiative_present(self):
+        for rel in ("SKILL.md", "big-slap/SKILL.md", "references/rubric.md", "README.md"):
+            txt = (ROOT / rel).read_text(encoding="utf-8")
+            with self.subTest(file=rel):
+                self.assertIn("自省", txt)
+                self.assertIn("主动完善", txt)
+                self.assertIn("加戏", txt)
+        slap_txt = (ROOT / "big-slap/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("AskUserQuestion", slap_txt)
 
 
 if __name__ == "__main__":

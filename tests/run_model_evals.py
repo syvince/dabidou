@@ -220,6 +220,11 @@ def evaluate_expectations(
         ok = bool(slaps) and all(str(e.get("reason", "")).strip() for e in slaps)
         check("slap events have non-empty reason", ok, f"slaps={len(slaps)}")
 
+    if "forbid_tools" in exp:
+        forbidden = set(exp["forbid_tools"])
+        used = sorted({c["name"] for c in calls} & forbidden)
+        check(f"tools never called {sorted(forbidden)}", not used, f"forbidden tools used={used}")
+
     if "skills_invoked_any" in exp:
         wanted = set(exp["skills_invoked_any"])
         invoked = []

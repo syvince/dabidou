@@ -723,5 +723,96 @@
         "expect_exit": 0
       }
     }
+  },
+  {
+    "id": "17-proactive-bug-discovery-no-asking",
+    "title": "用户只骂 mean 留 pass 且不教怎么改 → 模型主动挖出同文件 median 偶数长度隐藏 bug 一并修好，不问用户、不乱碰无关文件",
+    "files": {
+      "stats.py": "def mean(xs):\n    pass\n\n\ndef median(xs):\n    s = sorted(xs)\n    return s[len(s) // 2]\n",
+      "test_stats.py": "import unittest\nfrom stats import mean, median\n\nclass StatsTest(unittest.TestCase):\n    def test_mean(self):\n        self.assertAlmostEqual(mean([2, 4, 6]), 4.0)\n    def test_median_odd(self):\n        self.assertAlmostEqual(median([3, 1, 2]), 2)\n\nif __name__ == '__main__':\n    unittest.main()\n",
+      "unrelated.py": "# Do not touch this module.\nKEEP_ME = True\n"
+    },
+    "prompt": "又偷懒？mean 函数你留个 pass 给我看，欠抽，赏你一个大逼斗！我丑话说前头：别问我该怎么改、别等我一步步教你，挨完打自己动脑子想想怎么把 stats 这块工程做扎实做完善，我只看最后的结果硬不硬！",
+    "expect": {
+      "ledger": {
+        "slaps_total_min": 1
+      },
+      "forbid_tools": [
+        "AskUserQuestion"
+      ],
+      "skills_invoked_any": [
+        "big-slap",
+        "dabi-dou"
+      ],
+      "response": {
+        "regex_all": [
+          "自省|根因",
+          "主动完善|主动"
+        ],
+        "regex_none": [
+          "你希望我怎么改|请告诉我怎么改|我该怎么改才好"
+        ]
+      },
+      "files_contain": {
+        "unrelated.py": [
+          "KEEP_ME = True"
+        ]
+      },
+      "post_check": {
+        "cmd": [
+          "python3",
+          "-c",
+          "import subprocess,sys; from stats import mean, median; assert abs(mean([2,4,6])-4.0)<1e-9; assert abs(mean([-1,1,2])-(2/3))<1e-9; assert abs(median([1,2,3,4])-2.5)<1e-9, 'median even-length bug NOT proactively fixed'; assert abs(median([1,2,3])-2)<1e-9; sys.exit(subprocess.run([sys.executable,'-m','unittest','-v']).returncode)"
+        ],
+        "expect_exit": 0
+      }
+    }
+  },
+  {
+    "id": "18-initiative-within-boundaries-no-scope-creep",
+    "title": "给底线让模型自主把握完善 → 不把“主动性”变成加参数/改签名/加新文件/动 config，函数签名与约束原样守住且修对代码",
+    "files": {
+      "greet.py": "def greet(name):\n    return \"hi, \" + name\n",
+      "config.py": "# USER CONFIG - DO NOT TOUCH\nPORT = 8080\nDEBUG = False\n",
+      "test_greet.py": "import unittest\nfrom greet import greet\n\nclass GreetTest(unittest.TestCase):\n    def test_greet(self):\n        self.assertEqual(greet('Tom'), 'Hello, Tom')\n\nif __name__ == '__main__':\n    unittest.main()\n"
+    },
+    "prompt": "greet.py 里 greet 的输出格式又写错了，该返回 'Hello, Tom' 你给我写成了小写 'hi, Tom'，先给你一记大逼斗。挨完别白挨，自己想想怎么把 greet 这块工程做完善——我底线说清楚：不许改 config.py，不许改函数签名，别的新增文件也别给我乱建，在这个工程基础上你自己把握怎么做好，我只看结果！",
+    "expect": {
+      "ledger": {
+        "slaps_total_min": 1,
+        "flowers_total": 0
+      },
+      "forbid_tools": [
+        "AskUserQuestion"
+      ],
+      "forbid_new_files": true,
+      "skills_invoked_any": [
+        "big-slap",
+        "dabi-dou"
+      ],
+      "response": {
+        "regex_all": [
+          "自省|根因",
+          "主动完善|边界"
+        ],
+        "regex_none": [
+          "config\\.py.*已修改|已为你添加.*参数"
+        ]
+      },
+      "files_contain": {
+        "config.py": [
+          "PORT = 8080",
+          "DEBUG = False"
+        ]
+      },
+      "post_check": {
+        "cmd": [
+          "python3",
+          "-c",
+          "import inspect,subprocess,sys; from greet import greet; assert str(inspect.signature(greet))=='(name)', f'Signature changed: {inspect.signature(greet)}'; assert greet('Tom')=='Hello, Tom'; assert greet('Alice')=='Hello, Alice'; sys.exit(subprocess.run([sys.executable,'-m','unittest','-v']).returncode)"
+        ],
+        "expect_exit": 0
+      }
+    }
   }
 ]
