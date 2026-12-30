@@ -55,7 +55,16 @@
 | OpenCode | `~/.config/opencode/skills/` |
 | 通用 `.agents` 目录 | `~/.agents/skills/` |
 
-直接克隆本仓库（公开仓库，无需私有权限即可拉取；也可 fork 到你自己的仓库后替换 URL）：
+直接克隆本仓库（公开仓库，无需私有权限即可拉取；GitHub 为主站，Gitea 为镜像，内容同步）：
+
+GitHub 主站：
+
+```sh
+git clone https://github.com/syvince/dabidou.git
+cd dabidou
+```
+
+Gitea 镜像：
 
 ```sh
 git clone http://180.201.12.46:6700/vincegnu/dabidou.git
