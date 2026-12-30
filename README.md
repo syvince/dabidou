@@ -55,21 +55,14 @@
 | OpenCode | `~/.config/opencode/skills/` |
 | 通用 `.agents` 目录 | `~/.agents/skills/` |
 
-直接克隆本仓库（公开仓库，无需私有权限即可拉取；GitHub 为主站，Gitea 为镜像，内容同步）：
-
-GitHub 主站：
+<!-- CLONE-BLOCK:START -->
+直接克隆本仓库（GitHub 公开仓库，无需私有权限即可拉取）：
 
 ```sh
 git clone https://github.com/syvince/dabidou.git
 cd dabidou
 ```
-
-Gitea 镜像：
-
-```sh
-git clone http://180.201.12.46:6700/vincegnu/dabidou.git
-cd dabidou
-```
+<!-- CLONE-BLOCK:END -->
 
 也可以直接在仓库页面下载源码 ZIP 解压，`cd` 进解压后的目录，后续安装命令完全一样。
 
