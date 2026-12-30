@@ -209,7 +209,8 @@ ZCode 等客户端主要把 `name` 和 `description`（前 ~250 字符）喂给�
 3. **`enlighten-act --plan --cmd [--expect-exit 0] [--timeout 120]`（第 3 步·力行，核心硬验收）**：
    - 需 `reflection` 已存在（否则锁前预检退出码 3 提示先做三问）；`--plan` 至少 8 字（否则退出码 2）。
    - **命令由账本亲自执行**（`subprocess.run(shell=True)`，在不持有账本文件锁的情况下运行，避免测试阻塞账本；超时默认 120 秒，超时按退出码 124 算失败）。
-   - **防假命令过滤**（拒绝并报错）：含 `ledger.py`、纯 `true`/`:`、开头 `echo`/`printf` 打印、`python -c "print(...)"` 等假证据命令一律拒绝。
+   - **防假命令与吞退出码过滤**（按 `&&` 分段校验可执行体）：含 `ledger.py` 拒绝；链中任何 `true`/`:`/`exit` 段拒绝；**拒绝 `|`、`||`、`;` 吞退出码**；非 echo 段必须是真实测试体（`pytest`/`unittest`/`python xx.py`/`python -m ...`/`assert`/`./xx.sh`/`node xx.js`/`cargo test`/`go test`/`npm test`/`make test` 等）；`python -c` 代码必须含 `assert`/`unittest`/`pytest`/`subprocess`；纯 `echo pytest ...` 只有 echo 段直接拒绝。
+   - **空测试集拦截**：账本解析真实输出 `Ran N tests` / `N passed` / `no tests ran`，若实际测试数为 **0**（即使退出码 0 且输出 `OK`），仍判 `verify_passed=false` 并返回 **退出码 4** 拒绝出关。`tests_run` 实测数随凭证落档。
    - **真实退出码 ≠ `--expect-exit`（默认 0）**：写入 `last_attempt` 并记录 `enlighten_act` 失败事件，删除旧 `verify`（防止拿旧绿盖新红），保持 `enlighten_stage="act"`（保留三问进度！），**保存账本后返回退出码 4 与 `verify_passed: false`**，附真实报错尾部与重跑模板。
    - **真实退出码匹配（全绿）**：写入 `s["verify"]`，`enlighten_stage` 变为 `ready_to_finish`（返回文本合并 stdout+stderr 尾部，兼容 unittest 输出在 stderr 的情况）。
 4. **`enlighten --insight`（第 4 步·出关）**：必须 `pending_enlightenment` 且 `enlighten_session` 内 `reflection` 和 `verify` 都存在（缺任何一个退出码 3 并在报错里给出 `enlighten_next_hint` 指引下一步）；`--insight` ≥4 字。`--evidence` 不再由模型手写，而是**由账本从 `verify` 实测记录自动生成**，最终 `enlighten` 事件内嵌完整 `reflection` 与 `verify`（含真实 `exit_code`、`stdout_tail`、`stderr_tail`、执行耗时）供审计。
@@ -232,11 +233,21 @@ ZCode 等客户端主要把 `name` 和 `description`（前 ~250 字符）喂给�
 ### 上下文与 Hook 自动注入（只注入当前会话账）
 - `status` 与 `context`（只读、不写盘、无文件时不创建目录或锁文件）返回当前桶的 `recent_crimes`（非形式掌真罪状）与 `discipline` 纪律清单。
 - `context --hook <Event>`：按上述会话键规则只读当前会话桶，输出严格 `{"hookSpecificOutput": {"hookEventName": "<Event>", "additionalContext": "..."}}` 或**空 stdout 退出码 0**（`UserPromptSubmit` 下本桶无观察期/无未抵消巴掌/无欠悟道/连击为 0 时静默；`SessionStart` 仅在本桶有历史奖惩时简报）。异常一律静默退出 0。
-- `install.py --with-hooks`（可选）：为 zcode / claude 注册上述钩子，幂等去重、写前备份，卸载时仅移除本技能钩子组。未加 `--with-hooks` 的常规安装**不会改动现有钩子配置**（已安装的钩子继续指向已安装脚本自动生效）。
+- `install.py --with-hooks`（可选）：为 zcode / claude 注册上述钩子，幂等去重、写前备份，卸载时仅移除本技能钩子组。安装器对 zcode/claude **默认自动装钩子**（`--no-hooks` 显式关闭，`--with-hooks` 保留兼容）；卸载时移除本技能钩子组，卸载不存在的配置不会创建空文件。Hook 除当前会话桶外还感知 `session_scope_usage` 记录的最近活跃共享组/项目桶观察期（单桶输出精简到 10 行内）。
 
 ### 悟道与并发安全
 - 默认会话桶天然按会话隔离悟道四步；若在 `--scope` 或 `--project-scope` 共享桶内多个会话同时悟道，`enlighten_sessions[<skey>]` 仍按会话键分槽（`enlighten-act` 外部命令在锁外执行），互不借用 `verify`。
 - 并发写：POSIX `fcntl.flock`（写排他、只读共享锁），原子写 `os.replace(tmp, path)`（tmp 名含 PID）。
+
+### Hook 一次性授权令牌（解罚与亲授花的代码级硬门槛）
+- 侧车文件：`<ledger.json>.grants.json`（与主账本同目录，独立锁与原子写）。Hook 只在 `UserPromptSubmit` 检测到原谅/赏花意图时写入，普通对话零写盘。
+- 签发：`context --hook UserPromptSubmit` 从宿主写入的 `transcript_path` JSONL 提取最后一条 `role=user` 文本（也兼容 stdin `prompt` 字段）。意图正则带否定守卫（“我不原谅你”“没收小红花”“不许给花”不签）；中文/数字朵数解析（“两朵”=2），上限 50 朵。TTL 30 分钟。
+- 消费：`pardon` 与 `reward --source user` 默认必须凭该会话 `skey` 对应的有效令牌，超额/用完/过期即 exit 3 且不扣账；`--source user` 可部分消费 `--count`（余额递减用完即删）。事件附 `grant_id` 与 `grant_prompt` 摘要。
+- 人工终端兜底：`--allow-manual` 可绕过令牌但事件写 `manual_override: true`（仅限人类手动，模型偷用属违规）。威胁模型说明：本地同 OS 用户权限下防默认自解、顺手自赏与提示词绕过并提供审计，非密码学防篡改隔离。
+
+### 会话桶自动归档（防多会话膨胀）
+- 阈值 `MAX_SESSION_BUCKETS=50`：每次变更落账前，超过 50 个 `session:` 桶时按 `updated_at` 最旧优先折叠非保护桶（保护条件：`in_probation`、`pending_enlightenment` 或存在进行中的 `enlighten_sessions`）。
+- 折叠后完整桶从 `projects` 移除，累计计数写入顶层 `archive_summary`（`archived_session_buckets`/`slaps_total`/`real_slaps_total`/`flowers_total`），满足“当前桶合计 + 归档合计 = 历史总和”守恒。`--scope` 共享组与项目桶不自动归档。
 
 ## 十二、观察期与账本文件
 

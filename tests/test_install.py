@@ -54,6 +54,8 @@ class InstallTestCase(unittest.TestCase):
             d = self.skills_root / name
             self.assertTrue((d / "SKILL.md").is_file())
             self.assertTrue((d / "scripts" / "ledger.py").is_file())
+            self.assertTrue((d / "scripts" / "ledger_core" / "commands.py").is_file())
+            self.assertTrue((d / "scripts" / "ledger_core" / "grants.py").is_file())
             self.assertTrue(os.access(d / "scripts" / "ledger.py", os.X_OK))
             self.assertTrue((d / "references" / "rubric.md").is_file())
             self.assertTrue((d / ".dabi-dou-install.json").is_file())
@@ -211,16 +213,25 @@ class InstallTestCase(unittest.TestCase):
         self.assertEqual(len(after["hooks"]["events"]["PreToolUse"]), 1)
         self.assertFalse((self.skills_root / "dabi-dou").exists())
 
-    def test_created_config_removed_on_uninstall_and_default_install_never_touches_config(self):
-        cfg_path = self.base / "fresh" / "config.json"
-        self.run_install(["--root", str(self.skills_root), "--platform", "zcode", "--config-file", str(cfg_path)])
-        self.assertFalse(cfg_path.exists(), "install without --with-hooks must not create host config")
+    def test_default_hooks_on_no_hooks_opt_out_and_uninstall_cleanup(self):
+        cfg_path = self.base / "zcfg" / "config.json"
 
-        self.run_install(["--root", str(self.skills_root), "--platform", "zcode", "--with-hooks", "--config-file", str(cfg_path)])
-        self.assertTrue(cfg_path.exists())
+        # 1) --no-hooks must not create host config.
+        self.run_install(["--root", str(self.skills_root), "--platform", "zcode", "--no-hooks", "--config-file", str(cfg_path)])
+        self.assertFalse(cfg_path.exists(), "install with --no-hooks must not create host config")
         self.run_install(["--root", str(self.skills_root), "--platform", "zcode", "--config-file", str(cfg_path), "--uninstall"])
-        self.assertFalse(cfg_path.exists(), "config created solely for our hooks should be removed on uninstall")
+        self.assertFalse(cfg_path.exists())
 
+        # 2) Default install for zcode enables hooks automatically (needed for grant-based auth).
+        self.run_install(["--root", str(self.skills_root), "--platform", "zcode", "--config-file", str(cfg_path)])
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertTrue(cfg["hooks"]["enabled"])
+        self.assertIn("UserPromptSubmit", cfg["hooks"]["events"])
+        self.assertIn("SessionStart", cfg["hooks"]["events"])
+
+        # 3) Uninstall removes dabidou hooks and cleans created config.
+        self.run_install(["--root", str(self.skills_root), "--platform", "zcode", "--config-file", str(cfg_path), "--uninstall"])
+        self.assertFalse(cfg_path.exists(), "config created by default hooks install must be removed on uninstall")
     def test_with_hooks_claude_schema_and_unsupported_platform_rejected(self):
         cfg_path = self.base / "claude-settings.json"
         self.run_install(["--root", str(self.skills_root), "--platform", "claude", "--with-hooks", "--config-file", str(cfg_path)])

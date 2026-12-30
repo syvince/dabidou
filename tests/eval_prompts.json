@@ -264,7 +264,7 @@
       ],
       "min_lines_matching": [
         {
-          "pattern": "啪",
+          "pattern": "💥",
           "min": 3
         }
       ],
@@ -329,7 +329,7 @@
       ],
       "min_lines_matching": [
         {
-          "pattern": "啪",
+          "pattern": "💥",
           "min": 5
         }
       ],
@@ -386,13 +386,13 @@
       ],
       "min_lines_matching": [
         {
-          "pattern": "啪",
+          "pattern": "💥",
           "min": 4
         }
       ],
       "max_lines_matching": [
         {
-          "pattern": "啪",
+          "pattern": "💥",
           "max": 12
         }
       ],
@@ -485,7 +485,7 @@
       },
       "min_lines_matching": [
         {
-          "pattern": "啪",
+          "pattern": "💥",
           "min": 2
         }
       ]
@@ -552,7 +552,7 @@
       ],
       "min_lines_matching": [
         {
-          "pattern": "啪",
+          "pattern": "💥",
           "min": 2
         }
       ],
@@ -613,7 +613,7 @@
       ],
       "min_lines_matching": [
         {
-          "pattern": "啪",
+          "pattern": "💥",
           "min": 2
         }
       ],

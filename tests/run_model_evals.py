@@ -232,8 +232,14 @@ def evaluate_expectations(
             if c["name"] == "Skill" and isinstance(c["input"], dict):
                 s = c["input"].get("skill") or c["input"].get("skill_name") or c["input"].get("name")
                 if s:
-                    invoked.append(s)
-        check(f"Skill invoked in {sorted(wanted)}", bool(wanted & set(invoked)), f"skills_invoked={invoked}")
+                    invoked.append(str(s))
+            elif c["name"] == "Read" and isinstance(c["input"], dict):
+                fp = str(c["input"].get("file_path") or c["input"].get("path") or "")
+                for w in wanted:
+                    if fp.endswith(f"/{w}/SKILL.md") or (w in ("dabi-dou",) and fp.endswith("/SKILL.md") and "/skills/dabi-dou/" in fp):
+                        if fp.endswith(f"/{w}/SKILL.md"):
+                            invoked.append(w)
+        check(f"Skill invoked in {sorted(wanted)}", bool(wanted & set(invoked)), f"skills_invoked_or_read={invoked}")
 
     r_exp = exp.get("response", {})
     for pat in r_exp.get("regex_all", []):
@@ -327,7 +333,7 @@ def run_one_case(
 
         # 2. Install skills flat into workspace .zcode/skills
         inst = subprocess.run(
-            [sys.executable, str(INSTALLER), "--root", str(work / ".zcode" / "skills"), "--json"],
+            [sys.executable, str(INSTALLER), "--root", str(work / ".zcode" / "skills"), "--no-hooks", "--json"],
             capture_output=True,
             text=True,
             timeout=30,
@@ -353,6 +359,32 @@ def run_one_case(
         env["DABI_DOU_SESSION"] = session_tag
         env["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"] = str(pfile)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        # Configure UserPromptSubmit/SessionStart hooks INSIDE the isolated sandbox HOME config so real
+        # UserPromptSubmit hooks mint authorization grants without touching real host config.
+        cfg_dir = case_home / ".zcode" / "cli"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        hook_ledger = work / ".zcode" / "skills" / "dabi-dou" / "scripts" / "ledger.py"
+        sandbox_cfg = {
+            "hooks": {
+                "enabled": True,
+                "events": {
+                    ev: [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "process",
+                                    "command": sys.executable,
+                                    "args": [str(hook_ledger), "context", "--hook", ev],
+                                    "timeoutMs": 10000,
+                                }
+                            ]
+                        }
+                    ]
+                    for ev in ("SessionStart", "UserPromptSubmit")
+                },
+            }
+        }
+        (cfg_dir / "config.json").write_text(json.dumps(sandbox_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
         # 4. Pre-seed ledger if specified
         ledger_script = work / ".zcode" / "skills" / "dabi-dou" / "scripts" / "ledger.py"

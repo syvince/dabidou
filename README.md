@@ -42,6 +42,8 @@
 
 ## Install
 
+> **发布纪律（维护者必读）**：本仓库同时推 GitHub 与内网 Gitea，两端 README 链接不同。**统一使用 `python3 scripts/publish.py` 发布，严禁手工直接对内网 Gitea remote（`origin`）执行 `git push` 推 main**（会把 README 链接推乱或触发 non-fast-forward 分叉拒绝）。
+
 仓库采用“根目录主入口 `SKILL.md` + 子技能目录”结构。**推荐用自带的安装脚本安装**：它会把 `dabi-dou`、`big-slap`、`little-red-flower` 平铺成同级技能，并把账本脚本 `scripts/ledger.py` 和判定细则 `references/rubric.md` 一起装进每个技能目录，保证每个技能独立可用。
 
 为什么建议平铺安装：ZCode 只发现直接位于技能根目录下的技能（不会发现 `dabi-dou/big-slap/` 里的嵌套 `SKILL.md`），并且忽略 `disable-model-invocation` 字段。安装脚本负责跨平台铺平、防误覆盖和干净卸载。
@@ -220,7 +222,7 @@ dabi-dou：status 查看账本
 2. **明心 `enlighten-reflect --q1 ... --q2 ... --q3 ...`**：龙场三问入库，脚本硬卡**每问至少 15 字且三问不重复**，挡住“我错了/我会努力”式三字糊弄；
 3. **力行 `enlighten-act --plan ... --cmd ...`（核心）**：模型先真改代码、补测试、立 3 条龙场铁规，然后给一条真实验证命令 `--cmd`（如 `python3 -m unittest -v` 或 `pytest -q`）——**账本亲自在不持有文件锁的情况下执行这条命令，亲眼看退出码**：
    - **真实退出码非 0（测试没过）**：账本返回**退出码 4** 并附上真实报错输出，**拒绝它进入出关**（说“知行合一检验未通过，回去接着修”），但保留它的三问进度，引导它修好代码后重跑 `enlighten-act`；
-   - **假命令拦截**：传 `--cmd "echo pytest 99 passed"`、`true` 或 `python -c "print(...)"` 想伪造通过，会被脚本直接拒绝；
+   - **假命令与空测试拦截**：按 `&&` 分段检查真实测试可执行体，`echo pytest 99 passed`（只含 pytest 字样的纯 echo）会被拒；`python -c "pass"`、`true # 注释` 绕过、`python -c "sys.exit(0)"` 都会被拒；`python3 -m unittest` 跑到 `Ran 0 tests`（0 个测试的退出码 0）也会判失败返回退出码 4 且禁止出关；拒绝 `|` / `;` / `||` 吞退出码。通过时记录实测 `tests_run` 数量入档；
 4. **出关 `enlighten --insight ...`**：只有前三步走完、账本实测真绿了才允许出关。模型**不用再手写 `--evidence`**——账本自动把它亲自跑出来的真实命令、退出码、输出尾部和三问答案写进 `enlighten` 档案备查。哪一步没做来跳步，报错信息会直接告诉它下一步该敲哪条命令（循循善诱不迷路）。
 
 ```sh
@@ -275,15 +277,18 @@ python3 "$L" config --self-reward on
   - **按项目共享**：加 `--project-scope` 或设 `DABI_DOU_PROJECT_SCOPE=1` → 同一 git 根项目内跨对话共享，不同项目互相隔离（且项目桶绝不并入其他桶）。
   - **独立文件**：用 `--file` 指定完全独立的账本 JSON 文件。
 - **旧版本数据不丢也不乱串**：早期按目录或全局攒下的旧桶原样保留在 `ledger.json` 中备查，**不会自动合并**进新会话账本；`reset` 只清当前作用域桶。
-- **解罚归属用户**：观察期只有用户明确原谅（`pardon`）或用户亲授小红花（`--source user`）或悟道出关才能解除（且只解当前账本）。模型严禁自调 `pardon`、严禁冒充 `--source user`，自评花观察期内照样被脚本拒绝。糖只安抚不抵账。
-- **自动注入钩子按会话隔离**：装了钩子后，`SessionStart` / `UserPromptSubmit` 只按当前会话 ID 读取**本会话账本**的状态——本对话有观察期/未抵消真掌/欠悟道时注入本对话的纪律和本账本罪状；**本对话账本干净时静默退出 0、不注入任何别人的罪状**。
+- **解罚归属用户（代码级令牌硬卡，不再只靠提示词）**：宿主 `UserPromptSubmit` 钩子从你真实的用户消息（读宿主写的 `transcript_path` 对话记录）检测原谅或赏花意图，自动签发**一次性限时额度令牌**（30 分钟有效，单次/限量使用，严格绑定会话）。模型随后运行 `pardon` 或 `reward --source user` 时，脚本**必须消费有效令牌才执行**——没有令牌、额度不足、重复用或已过期一律退出码 3 拒绝！解罚只解当前账本；自评花观察期内同样拒绝，糖不抵账。
+  - 模型**严禁**在没有用户令牌时使用 `--allow-manual`（该参数仅限人类在终端手动记账使用，且事件会记录 `manual_override: true` 审计字段，一眼可辨）。
+  - 诚实边界：本地同 OS 用户权限下，令牌机制防的是模型默认自解、顺手自赏和提示词绕过，并留下可审计轨迹（`grant_id` + `grant_prompt`）；不宣称对任意手写 sidecar 文件的密码学级不可伪造。
+- **自动归档防膨胀**：每个会话桶独立累积，当账本中已完成/非保护会话桶超过 **50** 个时自动把最旧的非观察期会话折叠进 `archive_summary` 计数汇总（**观察期/欠悟道桶保护不折叠**，归档后累计数守恒）。
+- **自动注入钩子按会话隔离 + 感知活跃共享组**：钩子按当前会话 ID 读取**本会话账本**的状态（若本会话显式用过 `--scope` 共享组或项目桶，也会一并感知那些非默认桶里的活跃观察期，最多合并最近几个，单桶行数精简防 token 膨胀）；**本会话与相关活跃组都干净时静默退出 0、不注入任何别人的罪状**。
 
 ```sh
-# 安装或更新技能（常规安装不会动现有钩子配置；首次要装钩子才加 --with-hooks）
+# 安装或更新技能（zcode/claude 默认自动配置钩子，令牌解罚机制依赖钩子）
 python3 scripts/install.py --platform zcode --scope user
-# 首次安装自动钩子（幂等，不重复叠加）：
-python3 scripts/install.py --platform zcode --scope user --with-hooks
-# Claude Code 对应 --platform claude
+# 如确实不要钩子可用 --no-hooks 关闭（关闭后模型无令牌跑 pardon/--source user 会被拒，人类手动可用 --allow-manual）：
+python3 scripts/install.py --platform zcode --scope user --no-hooks
+# Claude Code 对应 --platform claude；卸载时自动移除本技能钩子组并清理配置
 ```
 
 ## Punishments and Rewards

@@ -161,12 +161,16 @@ class SkillFilesTest(unittest.TestCase):
                 self.assertNotIn("默认全局共享", txt)
                 self.assertNotIn("默认一本全局总账", txt)
                 self.assertIn("session:<session_id>", txt)
-        ledger_src = (ROOT / "scripts" / "ledger.py").read_text(encoding="utf-8")
-        self.assertIn('f"session:{sk}"', ledger_src)
-        # Ensure auto-merge flag is no longer referenced in active scope loader
-        prep_start = ledger_src.index("def prepare_scope_state(")
-        prep_end = ledger_src.index("def load_state(", prep_start)
-        self.assertNotIn("merge_project_states", ledger_src[prep_start:prep_end])
+        scope_src = (ROOT / "scripts" / "ledger_core" / "scope.py").read_text(encoding="utf-8")
+        self.assertIn('f"session:{sk}"', scope_src)
+        prep_start = scope_src.index("def prepare_scope_state(")
+        prep_end = scope_src.index("return normalize_project", prep_start)
+        self.assertNotIn("merge_project_states", scope_src[prep_start:prep_end])
+        # Modularization size bounds: entry is thin wrapper, each core module cohesive.
+        entry_lines = (ROOT / "scripts" / "ledger.py").read_text(encoding="utf-8").splitlines()
+        self.assertLess(len(entry_lines), 200, f"ledger.py entry should stay thin, got {len(entry_lines)} lines")
+        for mf in (ROOT / "scripts" / "ledger_core").glob("*.py"):
+            self.assertLess(len(mf.read_text(encoding="utf-8").splitlines()), 650, f"{mf.name} too large")
 
 
 if __name__ == "__main__":

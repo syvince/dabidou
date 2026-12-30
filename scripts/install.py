@@ -72,6 +72,12 @@ def populate_skill(staging: Path, name: str) -> None:
     (staging / "scripts").mkdir(exist_ok=True)
     shutil.copy2(REPO_ROOT / "scripts" / "ledger.py", staging / "scripts" / "ledger.py")
     os.chmod(staging / "scripts" / "ledger.py", 0o755)
+    shutil.copytree(
+        REPO_ROOT / "scripts" / "ledger_core",
+        staging / "scripts" / "ledger_core",
+        dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
     (staging / "references").mkdir(exist_ok=True)
     shutil.copy2(REPO_ROOT / "references" / "rubric.md", staging / "references" / "rubric.md")
     marker = {
@@ -185,6 +191,9 @@ def apply_hooks_config(
 
     cfg: Dict[str, Any] = {}
     exists = cfg_path.exists()
+    if not installing and not exists:
+        # Uninstall on missing host config must be a pure no-op and never create an empty config file.
+        return True, None, {"config_path": str(cfg_path), "removed_config": False, "skipped_missing": True}
     if exists:
         try:
             loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -297,6 +306,11 @@ def apply_hooks_config(
 
 
 def install(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
+    explicit_with = bool(getattr(args, "with_hooks", False))
+    no_hooks = bool(getattr(args, "no_hooks", False))
+    # Hooks are on by default for zcode/claude because hook-issued user grants authorize pardon/user flowers.
+    # Explicit --with-hooks on unsupported platforms still errors out for backward compatibility.
+    args.with_hooks = bool(explicit_with or (not no_hooks and args.platform in ("zcode", "claude")))
     root = resolve_skills_root(args)
     targets = {name: root / name for name in SKILL_SOURCES}
 
@@ -371,7 +385,7 @@ def install(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         result["actions"].append({"action": "install-hooks", "path": info["config_path"]})
 
     result["next_step"] = (
-        "技能已安装并配置自动同步钩子；开启新会话后每个对话自动共享账本状态。"
+        "技能已安装并配置自动同步钩子；开启新会话后自动同步当前会话独立账本状态（支持显式共享组）。"
         if getattr(args, "with_hooks", False)
         else "重启客户端或开启新会话，让技能列表重新加载。"
     )
@@ -422,9 +436,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--with-hooks",
         action="store_true",
-        help="可选：自动配置 SessionStart/UserPromptSubmit 钩子，让每个新对话自动注入共享账本状态（支持 zcode/claude；卸载时自动移除）",
+        help="显式开启自动配置钩子（zcode/claude 默认已开启；用于无默认平台如 opencode 时尝试或明确声明）",
     )
-    parser.add_argument("--config-file", default=None, help="配合 --with-hooks：自定义宿主配置文件路径（默认按平台/范围自动定位）")
+    parser.add_argument("--no-hooks", action="store_true", help="关闭默认自动钩子配置（注意：无钩子时模型执行 pardon/--source user 无令牌会被拒，人类终端可用 --allow-manual）")
+    parser.add_argument("--config-file", default=None, help="自定义钩子配置文件路径（默认按平台/范围自动定位）")
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，不写任何文件")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     return parser

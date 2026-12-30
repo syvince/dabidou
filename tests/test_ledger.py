@@ -6,6 +6,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -38,7 +40,34 @@ class LedgerTestCase(unittest.TestCase):
                 else:
                     e[k] = str(v)
         return e
-    def run_cli(self, args, expect=0, use_default_file=True, extra_env=None, cwd=None):
+    def _session_key_for_call(self, full, extra_env):
+        if "--session-id" in full:
+            idx = full.index("--session-id")
+            if idx + 1 < len(full):
+                return str(full[idx + 1])
+        if extra_env and extra_env.get("DABI_DOU_SESSION"):
+            return str(extra_env["DABI_DOU_SESSION"])
+        return "default"
+
+    def mint_via_hook(self, skey, prompt_text):
+        tdir = self.base / "hook-transcripts"
+        tdir.mkdir(parents=True, exist_ok=True)
+        tp = tdir / f"tr_{uuid.uuid4().hex[:12]}.jsonl"
+        line = json.dumps({"message": {"content": [{"text": prompt_text, "type": "text"}], "role": "user"}}, ensure_ascii=False)
+        tp.write_text(line + "\n", encoding="utf-8")
+        cmd = [
+            sys.executable, str(LEDGER),
+            "--file", str(self.state_file),
+            "context", "--hook", "UserPromptSubmit", "--session-id", str(skey),
+        ]
+        proc = subprocess.run(
+            cmd,
+            input=json.dumps({"session_id": str(skey), "hook_event_name": "UserPromptSubmit", "transcript_path": str(tp)}),
+            capture_output=True, text=True, env=self.env(), cwd=str(self.work), timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def run_cli(self, args, expect=0, use_default_file=True, extra_env=None, cwd=None, auto_grant=True):
         cmd = [sys.executable, str(LEDGER)]
         full = [str(a) for a in args]
         if "--cwd" not in full:
@@ -47,13 +76,27 @@ class LedgerTestCase(unittest.TestCase):
             full = ["--file", str(self.state_file)] + full
         if "--json" not in full:
             full = full + ["--json"]
+
+        subs = {"status", "context", "slap", "combo", "reward", "pardon", "enlighten-start", "enlighten-reflect", "enlighten-act", "enlighten", "probation", "confiscate", "reset", "config"}
+        subcmd = next((tok for tok in full if tok in subs), None)
+        is_user_reward = subcmd == "reward" and ("--source" in full and full[full.index("--source") + 1] == "user")
+        need_user_grant = (subcmd == "pardon" or is_user_reward) and "--allow-manual" not in full
+        if auto_grant and expect == 0 and need_user_grant and use_default_file:
+            skey = self._session_key_for_call(full, extra_env)
+            if subcmd == "pardon":
+                prompt_text = "铁子明确原谅你，解除观察期"
+            else:
+                cnt = full[full.index("--count") + 1] if "--count" in full else "1"
+                prompt_text = f"铁子奖励你 {cnt} 朵小红花，干得漂亮"
+            self.mint_via_hook(skey, prompt_text)
+
         proc = subprocess.run(
             cmd + full,
             capture_output=True,
             text=True,
             cwd=str(cwd) if cwd else None,
             env=self.env(extra_env),
-            timeout=40,
+            timeout=45,
         )
         self.assertEqual(
             proc.returncode,
@@ -64,7 +107,6 @@ class LedgerTestCase(unittest.TestCase):
         if out:
             return json.loads(out)
         return {}
-
     def status(self, **kwargs):
         extra = []
         for k, v in kwargs.items():
@@ -505,7 +547,7 @@ class LedgerTestCase(unittest.TestCase):
     def test_env_home_and_env_state_file(self):
         custom = self.base / "env-ledger.json"
         out = subprocess.run(
-            [sys.executable, str(LEDGER), "reward", "--json"],
+            [sys.executable, str(LEDGER), "reward", "--allow-manual", "--json"],
             capture_output=True,
             text=True,
             env=self.env({"DABI_DOU_STATE": str(custom)}),
@@ -793,6 +835,178 @@ class LedgerTestCase(unittest.TestCase):
         self.assertEqual(p.returncode, 0)
         self.assertIn("默认按会话隔离", p.stdout)
         self.assertNotIn("跨对话全局共享", p.stdout)
+
+    def test_pardon_and_user_flower_hard_gate_on_hook_grants(self):
+        # Enter probation in session sec-1
+        self.run_cli(["slap", "--session-id", "sec-1", "--reason", "偷懒进观察期"])
+
+        # Without hook grant: both self-pardon and fake --source user flower are hard-blocked by code (exit 3).
+        self.run_cli(["pardon", "--session-id", "sec-1"], expect=3, auto_grant=False)
+        self.assertTrue(self.status(session_id="sec-1")["in_probation"])
+        self.run_cli(["reward", "--source", "user", "--session-id", "sec-1"], expect=3, auto_grant=False)
+        self.assertEqual(self.status(session_id="sec-1")["flowers_total"], 0)
+
+        # Negated user prompts must NOT mint tokens:
+        self.mint_via_hook("sec-1", "我不原谅你，也不会解除观察期")
+        self.run_cli(["pardon", "--session-id", "sec-1"], expect=3, auto_grant=False)
+        self.mint_via_hook("sec-1", "没收小红花，不许给你发花")
+        self.run_cli(["reward", "--source", "user", "--session-id", "sec-1"], expect=3, auto_grant=False)
+
+        # Grant for 2 flowers: count 5 rejected, count 2 succeeds, leftover 0 rejected again.
+        self.mint_via_hook("sec-1", "行，做得好，奖励你两朵小红花")
+        self.run_cli(["reward", "--source", "user", "--count", "5", "--session-id", "sec-1"], expect=3, auto_grant=False)
+        ok_f = self.run_cli(["reward", "--source", "user", "--count", "2", "--session-id", "sec-1"], expect=0, auto_grant=False)
+        self.assertEqual(ok_f["flowers_total"], 2)
+        self.assertEqual(ok_f["flowers_user"], 2)
+        self.assertFalse(ok_f["in_probation"])
+        self.run_cli(["reward", "--source", "user", "--count", "1", "--session-id", "sec-1"], expect=3, auto_grant=False)
+        # Audit event records grant id & prompt excerpt, no manual_override flag.
+        ev = ok_f["recent_events"][-1]
+        self.assertIn("grant_id", ev)
+        self.assertIn("小红花", ev.get("grant_prompt", ""))
+        self.assertNotIn("manual_override", ev)
+
+        # Expired grant must not be accepted.
+        self.mint_via_hook("sec-1", "原谅你，解除观察期")
+        # Re-enter probation first
+        self.run_cli(["slap", "--session-id", "sec-1", "--reason", "再进观察期"])
+        # Re-mint then expire it on disk:
+        self.mint_via_hook("sec-1", "原谅你，解除观察期")
+        gfile = self.state_file.with_name(self.state_file.name + ".grants.json")
+        raw_g = json.loads(gfile.read_text(encoding="utf-8"))
+        for g in raw_g["grants"]:
+            g["expires_at"] = time.time() - 10
+        gfile.write_text(json.dumps(raw_g, ensure_ascii=False), encoding="utf-8")
+        self.run_cli(["pardon", "--session-id", "sec-1"], expect=3, auto_grant=False)
+
+        # --allow-manual works and marks manual_override audit.
+        m = self.run_cli(["pardon", "--session-id", "sec-1", "--allow-manual"], expect=0, auto_grant=False)
+        self.assertFalse(m["in_probation"])
+        self.assertTrue(m["recent_events"][-1].get("manual_override"))
+
+        # Ordinary non-intent prompts never write a grants sidecar at all:
+        before_sidecar = gfile.read_bytes() if gfile.exists() else None
+        self.mint_via_hook("sec-1", "今天天气不错，继续写代码")
+        after_sidecar = gfile.read_bytes() if gfile.exists() else None
+        self.assertEqual(before_sidecar, after_sidecar, "普通对话不应产生新令牌")
+
+    def test_enlighten_act_bypass_matrix_and_real_compound_test(self):
+        bad_cmds = [
+            ('python3 -c "pass"', "work"),
+            ('python3 -c "import sys; sys.exit(0)"', "work"),
+            ("true # run tests", "work"),
+            ("ls -la", "work"),
+            ("python3 -m unittest -v | cat", "work"),
+            ("python3 -m unittest -v", "empty"),  # Ran 0 tests
+        ]
+        for i, (bad_cmd, mode) in enumerate(bad_cmds):
+            f = self.base / f"bypass_{i}.json"
+            wdir = self.work if mode == "work" else (self.base / f"empty_{i}")
+            wdir.mkdir(exist_ok=True)
+            def sub(*args):
+                env = self.env({"DABI_DOU_SESSION": None})
+                p = subprocess.run([sys.executable, str(LEDGER), "--file", str(f), *args, "--json"], cwd=str(wdir), env=env, capture_output=True, text=True, timeout=40)
+                return p.returncode, (json.loads(p.stdout) if p.stdout.strip() else {})
+            sub("slap", "--session-id", "s", "--count", "9", "--reason", "凑九掌")
+            sub("enlighten-start", "--session-id", "s")
+            sub("enlighten-reflect", "--session-id", "s",
+                "--q1", "根因复盘至少十五个字甲乙丙丁戊己庚辛",
+                "--q2", "意义复盘至少十五个字甲乙丙丁戊己庚辛",
+                "--q3", "收敛复盘至少十五个字甲乙丙丁戊己庚辛")
+            rc_a, oa = sub("enlighten-act", "--session-id", "s", "--plan", "矩阵验证空命令不能出关", "--cmd", bad_cmd)
+            rc_e, oe = sub("enlighten", "--session-id", "s", "--insight", "想蒙混出关")
+            self.assertIn(rc_a, (3, 4), f"{bad_cmd} unexpectedly passed act: {oa}")
+            self.assertNotEqual(oa.get("verify_passed"), True, f"{bad_cmd} marked verify_passed")
+            self.assertEqual(rc_e, 3, f"{bad_cmd} allowed enlighten exit: {oe}")
+            st = sub("status", "--session-id", "s")[1]
+            self.assertFalse(st["enlightened"])
+            self.assertTrue(st["in_probation"])
+
+        # Positive: compound leading echo + real unittest discovery with real test files must pass, tests_run >= 1.
+        self.write_real_check("fixed")
+        (self.work / "test_real_positive.py").write_text(
+            "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
+            encoding="utf-8",
+        )
+        f_pos = self.base / "pos.json"
+        def pos(*args):
+            env = self.env()
+            p = subprocess.run([sys.executable, str(LEDGER), "--file", str(f_pos), *args, "--json"], cwd=str(self.work), env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 0, f"{args}: {p.stdout} {p.stderr}")
+            return json.loads(p.stdout) if p.stdout.strip() else {}
+        pos("slap", "--session-id", "sp", "--count", "9", "--reason", "九掌")
+        pos("enlighten-start", "--session-id", "sp")
+        pos("enlighten-reflect", "--session-id", "sp",
+            "--q1", "根因复盘内容足够长且指向具体测试流程缺口问题",
+            "--q2", "意义在于交付经过验证的工程成果而不是嘴硬",
+            "--q3", "通过回归测试不断收敛缺陷直到全部清零为止")
+        good = pos("enlighten-act", "--session-id", "sp", "--plan", "补全实现并跑真实 unittest 测试集",
+                   "--cmd", 'echo "running real checks" && python3 -m unittest -v test_real_positive')
+        self.assertTrue(good["verify_passed"])
+        self.assertGreaterEqual(good["tests_run"], 1)
+
+    def test_shared_scope_hook_awareness_and_slim_lines(self):
+        # Slap in a shared group under session s1 (default session bucket for s1 remains clean).
+        self.run_cli(["slap", "--scope", "team-z", "--session-id", "s1", "--reason", "共享组内的观察期欠账"])
+        # Hook for session s1 must inject the active shared group (not silent!).
+        proc = self.run_raw(["context", "--hook", "UserPromptSubmit"], stdin_text='{"session_id":"s1","hook_event_name":"UserPromptSubmit"}')
+        self.assertTrue(proc.stdout.strip(), "共享组有观察期时 Hook 不应静默")
+        ctx = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("team-z", ctx)
+        self.assertIn("观察期", ctx)
+        self.assertIn("共享组内的观察期欠账", ctx)
+
+        # Single active bucket hook is slim (fewer than 10 lines).
+        self.run_cli(["slap", "--session-id", "s-slim", "--reason", "单会话观察期文案行数测试"])
+        p_slim = self.run_raw(["context", "--hook", "UserPromptSubmit"], stdin_text='{"session_id":"s-slim","hook_event_name":"UserPromptSubmit"}')
+        slim_ctx = json.loads(p_slim.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertLess(len(slim_ctx.splitlines()), 10, f"hook lines too many: {slim_ctx}")
+
+    def test_archive_unit_protects_probation_and_cli_conserves_counts(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from ledger_core import state as st_mod
+
+        # Unit-level compaction on deterministic in-memory buckets.
+        data = {"projects": {"custom:keep": {"slaps_total": 7}}}
+        for i in range(60):
+            data["projects"][f"session:s{i:03d}"] = {
+                "slaps_total": 2, "real_slaps_total": 2, "flowers_total": 1,
+                "in_probation": i >= 55, "unresolved_slaps": 2 if i >= 55 else 0,
+                "enlightenments_total": 0, "enlightened": False, "enlighten_session": None, "enlighten_sessions": {},
+                "laziness_streak": 1 if i >= 55 else 0, "auto_slap": True, "self_reward": True,
+                "self_reward_tasks": [], "events": [], "updated_at": f"2026-01-01T00:00:{i % 60:02d}+00:00",
+            }
+        norm = data["projects"]
+        for k in list(norm.keys()):
+            if k.startswith("session:"):
+                norm[k] = st_mod.normalize_project(norm[k])
+        res = st_mod.archive_old_session_buckets(data, max_buckets=50)
+        self.assertIsNotNone(res)
+        self.assertIn("custom:keep", data["projects"])
+        for i in range(55, 60):
+            self.assertIn(f"session:s{i:03d}", data["projects"], f"probation bucket s{i} must be protected")
+        sess_now = [k for k in data["projects"] if k.startswith("session:")]
+        self.assertLessEqual(len(sess_now), 50)
+        total_now = sum(data["projects"][k]["slaps_total"] for k in sess_now)
+        self.assertEqual(res["slaps_total"] + total_now, 120)
+
+        # End-to-end CLI auto-archive count conservation (never assume specific archived key exists).
+        f_cli = self.base / "archive_cli.json"
+        created_slaps = 0
+        for i in range(60):
+            sid = f"cli_{i:03d}"
+            p = subprocess.run([sys.executable, str(LEDGER), "--file", str(f_cli), "slap", "--session-id", sid, "--count", "1", "--reason", "x", "--json"], capture_output=True, text=True, timeout=30)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            created_slaps += 1
+            if i < 55:
+                pr = subprocess.run([sys.executable, str(LEDGER), "--file", str(f_cli), "pardon", "--session-id", sid, "--allow-manual", "--json"], capture_output=True, text=True, timeout=30)
+                self.assertEqual(pr.returncode, 0, pr.stderr)
+        raw_c = json.loads(f_cli.read_text(encoding="utf-8"))
+        sess_c = [k for k in raw_c["projects"] if k.startswith("session:cli_")]
+        self.assertLessEqual(len(sess_c), 50)
+        rem = sum(raw_c["projects"][k]["slaps_total"] for k in sess_c)
+        self.assertEqual(raw_c["archive_summary"]["slaps_total"] + rem, created_slaps)
+
 
 if __name__ == "__main__":
     unittest.main()
